@@ -1,5 +1,5 @@
 const { sleep } = require('./sleep');
-require('dotenv').config();
+require('./env').loadEnv();
 
 /**
  * 재시도 래퍼 (지수 백오프)

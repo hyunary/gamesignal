@@ -2,7 +2,7 @@ const axios = require('axios');
 const pool = require('../db/pool');
 const { withPipelineRun, deriveStatus } = require('../utils/pipelineRun');
 const { sleep } = require('../utils/sleep');
-require('dotenv').config();
+require('../utils/env').loadEnv();
 
 // ── 설정 (환경변수로 조정 가능) ──────────────────────────────────────
 // 단계 전체 시간 상한. 초과 시 남은 게임은 건너뛰고 partial로 마감 → 신호 엔진이 반드시 실행되도록

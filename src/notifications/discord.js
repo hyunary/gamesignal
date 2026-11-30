@@ -2,7 +2,7 @@ const axios = require('axios');
 const pool = require('../db/pool');
 const { retryWithBackoff } = require('../utils/retry');
 const { surgeLabel } = require('../signals/format');
-require('dotenv').config();
+require('../utils/env').loadEnv();
 // 신호 타입별 이모지 + 색상
 const SIGNAL_CONFIG = {
   new_entry_mp:    { emoji: '🎮', label: 'Most Played 신규 진입', color: 0x3de87a },
