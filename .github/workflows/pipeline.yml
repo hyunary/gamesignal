@@ -81,7 +81,21 @@ jobs:
           DISCORD_WEBHOOK_ALERT: ${{ secrets.DISCORD_WEBHOOK_ALERT }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           JOB_STATUS: ${{ job.status }}
+        # 알림 단계 자체는 절대 실패하지 않음 — 원래 실패 원인 annotation이 알림 오류에 묻히지 않게
         run: |
-          curl -sS -H "Content-Type: application/json" \
-          -d "{\"embeds\":[{\"title\":\"🚨 GitHub Actions 파이프라인 ${JOB_STATUS}\",\"description\":\"즉시 확인이 필요합니다.\\n${RUN_URL}\",\"color\":14889515}]}" \
-          "$DISCORD_WEBHOOK_ALERT"
+          # 시크릿에 섞인 공백·줄바꿈 제거 (끝에 줄바꿈이 붙으면 curl이 URL 오류로 실패)
+          WEBHOOK="$(printf '%s' "$DISCORD_WEBHOOK_ALERT" | tr -d '[:space:]')"
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::DISCORD_WEBHOOK_ALERT 비어 있음"
+            exit 0
+          fi
+          # 정리한 값은 등록된 시크릿과 달라 자동 마스킹이 안 될 수 있으므로 직접 마스킹
+          echo "::add-mask::$WEBHOOK"
+          # curl 출력에는 URL 일부가 섞일 수 있어 로그에 남기지 않음
+          if ! curl -sS --fail-with-body --max-time 20 -o /dev/null -H "Content-Type: application/json" \
+            -d "{\"embeds\":[{\"title\":\"🚨 GitHub Actions 파이프라인 ${JOB_STATUS}\",\"description\":\"즉시 확인이 필요합니다.\\n${RUN_URL}\",\"color\":14889515}]}" \
+            "$WEBHOOK" 2>/dev/null; then
+            echo "::warning::Discord 알림 전송 실패"
+            exit 0
+          fi
+          echo "Discord 알림 전송 완료"
