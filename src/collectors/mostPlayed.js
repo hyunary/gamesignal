@@ -3,6 +3,7 @@ const { Pool } = require('pg');
 const { loadEnv, assertTestSafeDatabaseUrl } = require('../utils/env');
 loadEnv();
 const { upsertSnapshot } = require('../db/queries');
+const { loadMostPlayedBaseline } = require('../db/mostPlayedBaseline');
 const { retryWithBackoff } = require('../utils/retry');
 const { withPipelineRun } = require('../utils/pipelineRun');
 const { fallbackToPreviousDay } = require('../utils/fallback');
@@ -113,6 +114,9 @@ async function scrapeMostPlayed() {
   console.log('\n💾 DB 저장 중...');
   const kst = new Date(Date.now() + 9 * 60 * 60 * 1000);
   const today = kst.toISOString().split('T')[0];
+  // 신규 진입 비교 기준일 (전날이 비어 있으면 그 이전의 가장 최근 날)
+  const baseline = await loadMostPlayedBaseline(today);
+  console.log(`   신규 진입 비교 기준일: ${baseline ? `${baseline.date} (간격 ${baseline.gapDays}일)` : '없음 (첫 실행)'}`);
 
   let saved = 0;
   let saveFailed = 0;
@@ -125,7 +129,7 @@ async function scrapeMostPlayed() {
          ON CONFLICT (app_id) DO NOTHING`,
         [game.appId, `Game_${game.appId}`]
       );
-      await upsertSnapshot(game.appId, game.rank, game.ccu, game.peak, today);
+      await upsertSnapshot(game.appId, game.rank, game.ccu, game.peak, today, baseline?.date ?? null);
       saved++;
     } catch (err) {
       saveFailed++;
