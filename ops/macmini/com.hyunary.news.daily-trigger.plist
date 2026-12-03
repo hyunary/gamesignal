@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  뉴스 파이프라인 매일 08:00 KST — trigger.sh로 workflow_dispatch 실행 요청
+  __TRIGGER__ / __LOG_DIR__ 는 install.sh가 실제 경로로 바꿔 ~/Library/LaunchAgents 에 복사
+  StartCalendarInterval은 Mac의 로컬 시간대 기준 (Asia/Seoul 이어야 함).
+  잠자기 중이었으면 깨어날 때 실행, 전원이 꺼져 있었으면 실행되지 않음.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.hyunary.news.daily-trigger</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>__TRIGGER__</string>
+    <string>hyunary/noisecatcher-news-pipeline</string>
+    <string>daily-news.yml</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>8</integer>
+    <key>Minute</key>
+    <integer>0</integer>
+  </dict>
+  <key>RunAtLoad</key>
+  <false/>
+  <key>StandardOutPath</key>
+  <string>__LOG_DIR__/gamesignal-trigger.launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>__LOG_DIR__/gamesignal-trigger.launchd.log</string>
+</dict>
+</plist>
