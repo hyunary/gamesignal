@@ -27,13 +27,57 @@ async function sendDiscordMessage(webhookUrl, payload) {
     }
   );
 }
-// 신호 알림 (P0 → ALERT 채널)
-async function sendSignalAlert(signal, game) {
-  if (signal.notified_at) return; // 중복 발송 방지
+/**
+ * DATE 값 → 'YYYY-MM-DD'
+ * pg는 DATE(1082)를 '프로세스 로컬 시간대의 자정' Date로 만든다. toISOString()은 UTC로 바꾸므로
+ * KST(UTC+9)에서 돌리면 하루 전 날짜가 된다 → 로컬 날짜 성분으로 다시 조립해 저장된 날짜를 그대로 표시.
+ * (pg 전역 타입 파서는 다른 코드에 영향이 있어 건드리지 않음)
+ */
+function formatDateOnly(value) {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    const y = value.getFullYear();
+    const m = String(value.getMonth() + 1).padStart(2, '0');
+    const d = String(value.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value)) return value.slice(0, 10);
+  return '';
+}
+
+// 상장사 조회 결과 정리: LEFT JOIN이라 매칭이 없어도 행이 오므로 company_name이 없으면 null (회사 줄 생략)
+function normalizeStock(row) {
+  return row && row.company_name ? row : null;
+}
+
+// 숫자 표시 (null/undefined/NaN이면 null 반환 → 호출부에서 해당 문구 생략)
+function fmtNum(v) {
+  const n = typeof v === 'string' ? Number(v) : v;
+  return Number.isFinite(n) ? n.toLocaleString() : null;
+}
+
+/**
+ * Discord embed 조립 (순수 함수 — DB·네트워크 없음, 미리보기·테스트에서 사용)
+ * signal: { signal_type, priority, payload, signal_date }, game: { title }, stock: normalizeStock 결과, fields: buildFields 결과
+ */
+function buildSignalEmbed(signal, game, stock, fields = [], now = new Date()) {
   const cfg = SIGNAL_CONFIG[signal.signal_type] || { emoji: '📊', label: signal.signal_type, color: 0x888780 };
   const payload = signal.payload || {};
-  // 상장사 정보 조회
-  const { rows: stockRows } = await pool.query(`
+  const date = formatDateOnly(signal.signal_date);
+  return {
+    title: `${cfg.emoji} ${game.title}`,
+    description: buildDescription(signal.signal_type, payload, stock),
+    color: signal.priority === 'P0' ? cfg.color : 0x888780,
+    fields,
+    footer: {
+      text: ['GameSignal', date, signal.priority].filter(Boolean).join(' • ')
+    },
+    timestamp: now.toISOString()
+  };
+}
+
+// 상장사 정보 조회 (company_name이 없으면 null)
+async function fetchStock(appId) {
+  const { rows } = await pool.query(`
     SELECT ps.company_name, ps.stock_ticker, ps.exchange, ps.is_listed
     FROM games g
     LEFT JOIN publisher_stocks ps
@@ -41,19 +85,17 @@ async function sendSignalAlert(signal, game) {
       OR ps.developer_name = g.publisher
     WHERE g.app_id = $1
     LIMIT 1
-  `, [signal.app_id]);
-  const stock = stockRows[0] || null;
-  // Discord Embed 메시지
-  const embed = {
-    title: `${cfg.emoji} ${game.title}`,
-    description: buildDescription(signal.signal_type, payload, stock),
-    color: signal.priority === 'P0' ? cfg.color : 0x888780,
-    fields: await buildFields(signal.signal_type, payload, game, signal.app_id),
-    footer: {
-      text: `GameSignal • ${signal.signal_date} • ${signal.priority}`
-    },
-    timestamp: new Date().toISOString()
-  };
+  `, [appId]);
+  return normalizeStock(rows[0]);
+}
+
+// 신호 알림 (P0 → ALERT 채널)
+async function sendSignalAlert(signal, game) {
+  if (signal.notified_at) return; // 중복 발송 방지
+  const payload = signal.payload || {};
+  const stock = await fetchStock(signal.app_id);
+  const fields = await buildFields(signal.signal_type, payload, game, signal.app_id);
+  const embed = buildSignalEmbed(signal, game, stock, fields);
   await sendDiscordMessage(process.env.DISCORD_WEBHOOK_ALERT, { embeds: [embed] });
   // notified_at 업데이트
   await pool.query(
@@ -68,40 +110,76 @@ async function sendSignalAlert(signal, game) {
     ON CONFLICT (app_id, notification_date, channel, recipient) DO NOTHING
   `, [signal.app_id, signal.signal_id, JSON.stringify(embed)]);
 }
-// 신호 타입별 설명 문구
-function buildDescription(signalType, payload, stock) {
-  let desc;
+// 신호 타입별 설명 문구 — 키는 각 signalN.js가 emitSignal에 넣는 payload 기준
+//   new_entry_mp    (signal1): rank, concurrent_users, genres, is_first_ever
+//   new_entry_wl    (signal1): wishlist_rank, genres
+//   traffic_revival (signal2): absent_days, ccu_pct, concurrent_users, baseline_ccu
+//   wishlist_surge  (signal3): curr_rank, prev_rank, change, baseline_date
+//   review_spike    (signal4): today_inc, avg7_inc, accel_x, pos_pct (review_pct는 더 이상 없음)
+//   composite       (signal5): composite_types, signal_count
+// 값이 비어 있으면 null/undefined를 찍지 않고 해당 부분을 생략한다.
+function buildDescription(signalType, payload = {}, stock = null) {
+  const lines = [];
   switch (signalType) {
     case 'new_entry_mp': {
-      const badge = payload.is_first_ever
-        ? '🆕 **[역대 첫 진입]**'
-        : '🔄 **[재진입]**';
-      desc = `${badge} Steam Most Played Top 100에 **${payload.rank}위**로 진입했습니다.\n동시접속자 **${(payload.concurrent_users || 0).toLocaleString()}명** 기록.`;
+      const badge = payload.is_first_ever ? '🆕 **[역대 첫 진입]**' : '🔄 **[재진입]**';
+      const rank = fmtNum(payload.rank);
+      lines.push(`${badge} Steam Most Played Top 100에 ${rank ? `**${rank}위**로 ` : ''}진입했습니다.`);
+      const ccu = fmtNum(payload.concurrent_users);
+      if (ccu) lines.push(`동시접속자 **${ccu}명** 기록.`);
       break;
     }
-    case 'new_entry_wl':
-      desc = `Steam Wishlist Top 50 **${payload.wishlist_rank}위**에 처음 등장했습니다.`;
+    case 'new_entry_wl': {
+      const rank = fmtNum(payload.wishlist_rank);
+      lines.push(`Steam Wishlist Top 50${rank ? ` **${rank}위**` : ''}에 처음 등장했습니다.`);
       break;
-    case 'traffic_revival':
-      desc = `**${payload.absent_days}일** 차트 이탈 후 오늘 복귀!\n7일 평균 대비 CCU **+${payload.ccu_pct}%** 급반등.`;
+    }
+    case 'traffic_revival': {
+      const days = fmtNum(payload.absent_days);
+      const pct = fmtNum(payload.ccu_pct);
+      lines.push(days ? `**${days}일** 차트 이탈 후 오늘 복귀!` : '차트 이탈 후 오늘 복귀!');
+      if (pct) lines.push(`7일 평균 대비 CCU **+${pct}%** 급반등.`);
       break;
+    }
     case 'wishlist_surge':
       // 예: "31위→8위, +23계단 (기준 11/10)" — prev_rank가 없어도 null을 표기하지 않음
-      desc = `위시리스트 순위 **${surgeLabel(payload)}** 급등!`;
+      lines.push(`위시리스트 순위 **${surgeLabel(payload)}** 급등!`);
       break;
-    case 'review_spike':
-      desc = `최근 30일 리뷰 **+${payload.review_pct}%** 급증\n긍정률 **${payload.pos_pct}%**`;
+    case 'review_spike': {
+      // 예: "오늘 신규 리뷰 +1,234건 (평소 210.5건/일의 5.9배)\n긍정률 87.3%"
+      const today = fmtNum(payload.today_inc);
+      const avg = fmtNum(payload.avg7_inc);
+      const accel = fmtNum(payload.accel_x);
+      if (today) {
+        const base = avg && accel ? ` (평소 ${avg}건/일의 **${accel}배**)` : '';
+        lines.push(`오늘 신규 리뷰 **+${today}건**${base}`);
+      } else {
+        lines.push('신규 리뷰가 평소보다 크게 늘었습니다.');
+      }
+      const pos = fmtNum(payload.pos_pct);
+      if (pos) lines.push(`긍정률 **${pos}%**`);
       break;
-    case 'composite':
-      desc = `**${payload.signal_count}개** 신호 동시 발동!\n${payload.composite_types?.join(' + ')}\n\n⚠️ 투자 판단 전 추가 검토를 권장합니다.`;
+    }
+    case 'composite': {
+      const n = fmtNum(payload.signal_count);
+      lines.push(n ? `**${n}개** 신호 동시 발동!` : '여러 신호 동시 발동!');
+      if (Array.isArray(payload.composite_types) && payload.composite_types.length) {
+        lines.push(payload.composite_types.join(' + '));
+      }
+      lines.push('', '⚠️ 투자 판단 전 추가 검토를 권장합니다.');
       break;
+    }
     default:
-      desc = '신호가 감지됐습니다.';
+      lines.push('신호가 감지됐습니다.');
   }
-  if (stock?.is_listed && stock?.stock_ticker) {
-    desc += `\n\n📊 **${stock.company_name}** (${stock.stock_ticker} · ${stock.exchange})`;
-  } else if (stock && !stock.is_listed) {
-    desc += `\n\n🔒 **${stock.company_name}** · 비상장사`;
+  let desc = lines.join('\n');
+  if (stock?.company_name) {
+    if (stock.is_listed && stock.stock_ticker) {
+      const exch = stock.exchange ? ` · ${stock.exchange}` : '';
+      desc += `\n\n📊 **${stock.company_name}** (${stock.stock_ticker}${exch})`;
+    } else if (!stock.is_listed) {
+      desc += `\n\n🔒 **${stock.company_name}** · 비상장사`;
+    }
   }
   return desc;
 }
@@ -157,4 +235,7 @@ async function sendPipelineAlert(source, errorMessage) {
   };
   await sendDiscordMessage(process.env.DISCORD_WEBHOOK_ALERT, { embeds: [embed] });
 }
-module.exports = { sendSignalAlert, sendPipelineSuccess, sendPipelineAlert, buildDescription };
+module.exports = {
+  sendSignalAlert, sendPipelineSuccess, sendPipelineAlert,
+  buildDescription, buildSignalEmbed, buildFields, fetchStock, formatDateOnly, normalizeStock,
+};
