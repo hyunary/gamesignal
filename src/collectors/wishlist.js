@@ -4,7 +4,7 @@ const { upsertGame } = require('../db/queries');
 const { withPipelineRun } = require('../utils/pipelineRun');
 const { loadWishlistBaseline } = require('../db/wishlistBaseline');
 const { sleep } = require('../utils/sleep');
-require('dotenv').config();
+require('../utils/env').loadEnv();
 
 // ── 설정 (환경변수로 조정 가능) ──────────────────────────────────────
 const STEAMSPY_URL = 'https://steamspy.com/api.php';

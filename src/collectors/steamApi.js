@@ -3,9 +3,7 @@ const pool = require('../db/pool');
 const { retryWithBackoff } = require('../utils/retry');
 const { withPipelineRun, deriveStatus } = require('../utils/pipelineRun');
 const { sleep } = require('../utils/sleep');
-if (!process.env.DATABASE_URL) {
-  require('dotenv').config();
-}
+require('../utils/env').loadEnv();
 // 단계 시간 상한 — 초과 시 남은 게임은 다음 배치로 미루고 partial 마감 (신호 엔진 보장)
 const BUDGET_MS = parseInt(process.env.APPDETAILS_BUDGET_MS) || 15 * 60 * 1000;
 // 연속 차단 시 중단 (같은 IP로 계속 호출해도 의미 없음)

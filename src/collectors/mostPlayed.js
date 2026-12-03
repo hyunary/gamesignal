@@ -1,14 +1,15 @@
 const axios = require('axios');
 const { Pool } = require('pg');
-if (!process.env.DATABASE_URL) {
-  require('dotenv').config();
-}
+const { loadEnv, assertTestSafeDatabaseUrl } = require('../utils/env');
+loadEnv();
 const { upsertSnapshot } = require('../db/queries');
 const { retryWithBackoff } = require('../utils/retry');
 const { withPipelineRun } = require('../utils/pipelineRun');
 const { fallbackToPreviousDay } = require('../utils/fallback');
 const { sleep } = require('../utils/sleep');
 
+// 테스트 실행 중 운영 DB 접속 차단 (공용 pool과 같은 규칙)
+assertTestSafeDatabaseUrl();
 const pool = new Pool({ connectionString: process.env.DATABASE_URL });
 
 const STEAM_API_KEY = process.env.STEAM_API_KEY;

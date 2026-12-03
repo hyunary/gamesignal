@@ -1,6 +1,4 @@
-if (!process.env.DATABASE_URL) {
-  require('dotenv').config();
-}
+require('../src/utils/env').loadEnv();
 const fs = require('fs');
 const { spawnSync } = require('child_process');
 
