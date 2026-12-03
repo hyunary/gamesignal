@@ -8,7 +8,7 @@ GitHub 예약 실행(cron)이 자주 4~20시간 늦게 시작됩니다. 11/23~11
 | `com.hyunary.gamesignal.daily-trigger` | 매일 06:00 | `hyunary/gamesignal` · `pipeline.yml` |
 | `com.hyunary.news.daily-trigger` | 매일 08:00 | `hyunary/noisecatcher-news-pipeline` · `daily-news.yml` |
 
-중복 실행은 두 워크플로가 막습니다. cron(예약) 실행은 첫 job에서 **오늘(KST 00:00 이후) main에서 이미 성공한 전체 실행**이 있는지 확인하고, 있으면 나머지를 건너뛴 채 성공으로 끝납니다. `concurrency` 그룹이 있어 앞 실행이 아직 도는 중이면 cron은 대기했다가 그 결과를 보고 건너뜁니다. 수동·Mac Mini 요청(workflow_dispatch)은 이 확인 없이 항상 실행됩니다.
+중복 실행은 두 워크플로가 막습니다. cron(예약) 실행은 첫 job에서 **오늘(KST 00:00 이후) main에서 이미 성공한 전체 실행**이 있는지 확인하고, 있으면 나머지를 건너뛴 채 성공으로 끝납니다. `concurrency` 그룹이 있어 앞 실행이 아직 도는 중이면 cron은 대기했다가 그 결과를 보고 건너뜁니다. 또 cron 실행이 **예정 시각 이전**(gamesignal 06:00, 뉴스 08:00 KST 전)에 시작하면 전날 cron이 자정을 넘겨 늦게 도는 것으로 보고 건너뜁니다(워크플로 env `SCHEDULED_HOUR_KST`). 수동·Mac Mini 요청(workflow_dispatch)은 이 확인 없이 항상 실행됩니다.
 
 ## 파일
 - `trigger.sh` — 실행 요청 스크립트
@@ -55,6 +55,6 @@ bash ~/gamesignal/ops/macmini/uninstall.sh
 해제해도 GitHub cron은 그대로 남아 있어, 늦더라도 매일 실행됩니다.
 
 ## 동작 메모
-- Mac이 **잠자기** 중이었으면 깨어날 때 실행됩니다. **전원이 꺼져** 있었으면 실행되지 않고, 그날은 GitHub cron이 예비로 돕니다.
+- Mac이 **잠자기** 중이었으면 깨어날 때 실행됩니다. **전원이 꺼져** 있었으면 실행되지 않고, 그날은 GitHub cron이 예비로 돕니다. 단, 그 cron마저 자정을 넘겨 시작하면 건너뛰므로 그날 실행은 빠집니다(필요하면 수동 실행).
 - Mac Mini 요청 실행이 **실패**하면 그날 cron은 건너뛰지 않고 다시 실행됩니다(성공한 실행만 셈).
 - 일부 단계만 돌린 수동 실행(`steps: reviews`)이나 뉴스의 `check-model` 실행은 실행 이름이 달라서 "오늘 성공"으로 세지 않습니다.

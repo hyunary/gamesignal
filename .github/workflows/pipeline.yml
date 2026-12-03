@@ -50,6 +50,8 @@ jobs:
           WORKFLOW_FILE: pipeline.yml
           BRANCH: ${{ github.event.repository.default_branch }}
           FULL_RUN_TITLE: GameSignal Daily Pipeline
+          # cron '0 21 * * *' = 06:00 KST — 이 시각 이전에 시작한 예약 실행은 전날 cron이 늦게 도는 것으로 보고 건너뜀
+          SCHEDULED_HOUR_KST: '6'
         run: bash .github/scripts/skip-if-succeeded-today.sh
 
   run-pipeline:
