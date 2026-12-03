@@ -8,22 +8,59 @@ function getYoutubeApiKey() {
   return keys[0] || null;
 }
 
+// 로그용 비밀값 가리기: Google API 키(AIza…)와 key= 쿼리 값
+function redactSecrets(text) {
+  return String(text ?? '')
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '***')
+    .replace(/([?&]key=)[^&\s]+/gi, '$1***');
+}
+
+/**
+ * YouTube API 오류 설명 (로그용, 순수 함수)
+ * 예: "HTTP 400 · search · API key not valid. Please pass a valid API key. (reason: badRequest, API_KEY_INVALID)"
+ *  - Google 오류 본문의 error.message와 error.errors[0].reason을 함께 표시
+ *  - 호출 경로는 쿼리를 뺀 path만 (쿼리에 API 키가 있으므로)
+ *  - API 키 값은 절대 출력하지 않음 (혹시 메시지에 섞여도 redactSecrets로 가림)
+ */
+function describeYoutubeError(err) {
+  const res = err?.response;
+  if (!res) return redactSecrets(`네트워크 오류 · ${err?.code || ''} ${err?.message || err}`.replace(/\s+/g, ' ').trim());
+  const apiError = res.data?.error;
+  const message = apiError?.message || (typeof res.data === 'string' ? res.data.slice(0, 200) : '') || err.message;
+  // errors[0].reason (예: quotaExceeded, badRequest) + details의 ErrorInfo.reason (예: API_KEY_INVALID)
+  const reasons = [apiError?.errors?.[0]?.reason, apiError?.details?.find((d) => d?.reason)?.reason]
+    .filter((r, i, a) => r && a.indexOf(r) === i);
+  if (reasons.length === 0 && apiError?.status) reasons.push(apiError.status);
+  const reason = reasons.length ? reasons.join(', ') : null;
+  let endpoint = '';
+  try { endpoint = new URL(err.config?.url || '').pathname.split('/').pop(); } catch { /* URL 없음 */ }
+  const parts = [`HTTP ${res.status}`, endpoint, message].filter(Boolean);
+  return redactSecrets(`${parts.join(' · ')}${reason ? ` (reason: ${reason})` : ''}`);
+}
+
+const SEARCH_URL = 'https://www.googleapis.com/youtube/v3/search';
+
+// search 요청 파라미터 (진단 스크립트도 같은 값을 쓰도록 분리)
+function searchParams(gameTitle, apiKey) {
+  return {
+    key: apiKey,
+    q: `${gameTitle} game review 2025 2026`,
+    type: 'video',
+    part: 'snippet',
+    maxResults: 3,
+    order: 'relevance',
+    videoDuration: 'medium',
+    relevanceLanguage: 'en'
+  };
+}
+
 // 게임 관련 YouTube 영상 검색
 async function searchGameVideo(gameTitle) {
   const apiKey = getYoutubeApiKey();
   if (!apiKey) throw new Error('YouTube API 키 없음');
 
-  const { data } = await axios.get('https://www.googleapis.com/youtube/v3/search', {
-    params: {
-      key: apiKey,
-      q: `${gameTitle} game review 2025 2026`,
-      type: 'video',
-      part: 'snippet',
-      maxResults: 3,
-      order: 'relevance',
-      videoDuration: 'medium',
-      relevanceLanguage: 'en'
-    },
+  const { data } = await axios.get(SEARCH_URL, {
+    params: searchParams(gameTitle, apiKey),
     timeout: 10000
   });
 
@@ -153,9 +190,10 @@ async function analyzeGameSentiment(appId, gameTitle) {
     };
 
   } catch (err) {
-    console.error(`  ❌ YouTube 분석 실패 (${gameTitle}):`, err.message);
+    // 400/403 원인 확인용: Google 오류 본문의 message·reason까지 출력 (API 키는 출력하지 않음)
+    console.error(`  ❌ YouTube 분석 실패 (${gameTitle}): ${describeYoutubeError(err)}`);
     return null;
   }
 }
 
-module.exports = { analyzeGameSentiment };
+module.exports = { analyzeGameSentiment, describeYoutubeError, redactSecrets, searchParams, SEARCH_URL };
