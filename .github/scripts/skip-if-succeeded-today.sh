@@ -28,10 +28,12 @@ fi
 
 now="${NOW_UTC:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 kst_date=$(TZ=Asia/Seoul date -d "$now" +%Y-%m-%d) || { echo "::warning::현재 시각 해석 실패 — 실행"; emit false; exit 0; }
+# KST 하루 = [00:00:00, 23:59:59] → UTC 범위 (GitHub created 범위 a..b 는 양끝 포함)
 since=$(date -u -d "$kst_date 00:00:00 +0900" +%Y-%m-%dT%H:%M:%SZ)
-echo "KST 기준일 $kst_date (UTC $since 이후 생성된 성공 실행 조회 · 브랜치 $BRANCH · 이름 \"$FULL_RUN_TITLE\")"
+until=$(date -u -d "$kst_date 23:59:59 +0900" +%Y-%m-%dT%H:%M:%SZ)
+echo "KST 기준일 $kst_date (UTC $since..$until 에 생성된 성공 실행 조회 · 브랜치 $BRANCH · 이름 \"$FULL_RUN_TITLE\")"
 
-if ! json=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?status=success&branch=$BRANCH&created=>=$since&per_page=50" 2>/dev/null); then
+if ! json=$(gh api "repos/$REPO/actions/workflows/$WORKFLOW_FILE/runs?status=success&branch=$BRANCH&created=$since..$until&per_page=50" 2>/dev/null); then
   echo "::warning::오늘 성공 실행 조회 실패 — 건너뛰지 않고 실행"
   emit false
   exit 0

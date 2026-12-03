@@ -64,13 +64,13 @@ test('gate: 수동 실행(workflow_dispatch)은 조회 없이 항상 실행', ()
   assert.equal(r.output.trim(), 'skip=false');
   assert.equal(r.calls.length, 0, 'gh 호출 없음');
 });
-test('gate: 조회 조건 — 성공·기본 브랜치·KST 자정(UTC 전날 15:00) 이후', () => {
+test('gate: 조회 조건 — 성공·기본 브랜치·KST 하루(UTC 전날 15:00 ~ 당일 14:59:59)', () => {
   const r = gate({ EVENT_NAME: 'schedule' }, [{ out: runsJson([]) }]);
-  assert.match(r.calls[0], /^api repos\/hyunary\/gamesignal\/actions\/workflows\/pipeline\.yml\/runs\?status=success&branch=main&created=>=2026-12-02T15:00:00Z&per_page=50$/);
+  assert.match(r.calls[0], /^api repos\/hyunary\/gamesignal\/actions\/workflows\/pipeline\.yml\/runs\?status=success&branch=main&created=2026-12-02T15:00:00Z\.\.2026-12-03T14:59:59Z&per_page=50$/);
 });
 test('gate: KST 날짜 경계 — KST 12/02 23:59 실행이면 12/02 자정(UTC 12/01 15:00) 기준', () => {
   const r = gate({ EVENT_NAME: 'schedule', NOW_UTC: '2026-12-02T14:59:00Z' }, [{ out: runsJson([]) }]);
-  assert.match(r.calls[0], /created=>=2026-12-01T15:00:00Z/);
+  assert.match(r.calls[0], /created=2026-12-01T15:00:00Z\.\.2026-12-02T14:59:59Z&/);
   assert.match(r.stdout, /KST 기준일 2026-12-02/);
 });
 test('gate: 조회 실패 → 건너뛰지 않고 실행 + 경고', () => {
