@@ -10,7 +10,14 @@ async function upsertGame(appId, title) {
   `, [appId, title]);
 }
 // 스냅샷 UPSERT + 신규 진입 자동 감지
-async function upsertSnapshot(appId, rank, ccu, peak, date) {
+/**
+ * Most Played 스냅샷 저장
+ * baselineDate: 오늘 이전에 Most Played가 있는 가장 최근 날 (mostPlayedBaseline.js)
+ *   is_new_entry_mp = 기준일에 Most Played 순위가 없었으면 TRUE.
+ *   예전엔 '전날 고정' 비교라, 하루 실행이 빠지면(12/02) 다음 날 Top 100 전부가 신규 진입이 됐음.
+ *   기준일이 없으면(첫 실행) TRUE — S1이 기준일 없음으로 신호를 건너뜀.
+ */
+async function upsertSnapshot(appId, rank, ccu, peak, date, baselineDate = null) {
   // 역대 첫 진입 여부 확인
   const { rows: histRows } = await pool.query(`
     SELECT COUNT(*) as cnt
@@ -26,12 +33,12 @@ async function upsertSnapshot(appId, rank, ccu, peak, date) {
       (app_id, snapshot_date, most_played_rank, concurrent_users,
        peak_users_today, is_new_entry_mp, is_first_ever_entry_mp)
     VALUES ($1, $2, $3, $4, $5,
-      NOT EXISTS (
+      CASE WHEN $7::date IS NULL THEN TRUE ELSE NOT EXISTS (
         SELECT 1 FROM game_snapshots
         WHERE app_id = $1
-          AND snapshot_date = $2::date - 1
+          AND snapshot_date = $7::date
           AND most_played_rank IS NOT NULL
-      ),
+      ) END,
       $6
     )
     ON CONFLICT (app_id, snapshot_date) DO UPDATE SET
@@ -41,7 +48,7 @@ async function upsertSnapshot(appId, rank, ccu, peak, date) {
       is_new_entry_mp        = EXCLUDED.is_new_entry_mp,
       is_first_ever_entry_mp = EXCLUDED.is_first_ever_entry_mp,
       collected_at           = NOW()
-  `, [appId, date, rank, ccu, peak, isFirstEver]);
+  `, [appId, date, rank, ccu, peak, isFirstEver, baselineDate]);
 }
 // pipeline_runs 시작 기록
 async function startPipelineRun(source) {
