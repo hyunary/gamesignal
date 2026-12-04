@@ -1,9 +1,10 @@
 const pool = require('../db/pool');
 // False Positive 억제 필터 체인
 // 신호 조건을 충족해도 이 필터를 통과해야 signals 테이블에 INSERT됨
-async function shouldSuppress(appId, signalType, ccu, today) {
+// db: 시뮬레이션 스크립트가 읽기 전용 연결을 넘길 때 사용 (기본 pool)
+async function shouldSuppress(appId, signalType, ccu, today, db = pool) {
   // 필터 1: 카테고리 제외 (adult/dlc/software)
-  const { rows: gameRows } = await pool.query(
+  const { rows: gameRows } = await db.query(
     'SELECT is_adult_only, is_dlc, is_software, release_date FROM games WHERE app_id = $1',
     [appId]
   );

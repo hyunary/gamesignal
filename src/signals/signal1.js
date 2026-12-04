@@ -1,6 +1,7 @@
 const pool = require('../db/pool');
 const { loadMostPlayedBaseline } = require('../db/mostPlayedBaseline');
 const { shortDate } = require('../db/wishlistBaseline');
+const { loadEntryHistory, classifyEntry, lookbackDays } = require('../db/entryHistory');
 const { shouldSuppress } = require('./filters');
 const { emitSignal } = require('./emit');
 const { sendPipelineAlert } = require('../notifications/discord');
@@ -35,12 +36,26 @@ function mpEntryGate(baseline, candidateCount, max = MP_NEW_ENTRY_MAX) {
   return { ok: true };
 }
 
-// skipWishlist: 당일 wishlist 단계가 failed면 new_entry_wl은 감지하지 않음 (Most Played만)
-async function detectNewEntry(today, { skipWishlist = false } = {}) {
-  console.log(`  [S1] 신규 진입 감지 중...${skipWishlist ? ' (wishlist failed → new_entry_wl 건너뜀)' : ''}`);
-  // 오늘 신규 진입한 게임 조회
+// '최근 N일 기록 있음' 로그 한 줄
+function recentPresentLog(type, title, c) {
+  const last = c.lastSeenDate ? `, 마지막 ${shortDate(c.lastSeenDate)}` : '';
+  return `    SKIP(RECENT_PRESENT): ${type} ${title} — 최근 ${c.lookback}일 중 ${c.recentCount}일 기록${last}`;
+}
+
+/**
+ * 오늘 보낼 신규 진입 신호 계획 (DB 읽기만 — 신호 저장·알림 없음)
+ * detectNewEntry와 시뮬레이션 스크립트(scripts/simulateNewEntry.js)가 같은 판정을 쓰도록 분리.
+ *
+ * 순서 (게임별): MP 게이트 → MP 억제 필터 → MP 최근 N일 부재 → WL 억제 필터 → WL 최근 N일 부재
+ *  - MP 억제 필터에 걸리면 같은 게임의 WL도 건너뜀 (기존 동작 유지)
+ *  - 최근 N일 기록 있음(RECENT_PRESENT)은 억제가 아니라 '신규 아님' — 같은 게임의 WL 판정은 계속
+ *  - game_snapshots의 is_new_entry_mp / is_new_entry_wl 은 바꾸지 않음 (신호 단계에서만 거름)
+ * 반환: { candidates, mpCount, gate, lookback, signals: [{ row, type, priority, payload }], skips: [{ row, type, reason, detail }] }
+ */
+async function planNewEntries(today, { skipWishlist = false, db = pool, log = console.log } = {}) {
+  // 오늘 신규 진입 플래그가 선 게임 조회
   const wlCondition = skipWishlist ? '' : ' OR s.is_new_entry_wl = TRUE';
-  const { rows } = await pool.query(`
+  const { rows } = await db.query(`
     SELECT
       s.app_id, g.title,
       s.most_played_rank, s.concurrent_users,
@@ -52,59 +67,111 @@ async function detectNewEntry(today, { skipWishlist = false } = {}) {
     WHERE s.snapshot_date = $1
       AND (s.is_new_entry_mp = TRUE${wlCondition})
   `, [today]);
-  console.log(`  [S1] 후보: ${rows.length}개`);
+  log(`  [S1] 후보: ${rows.length}개`);
 
-  // Most Played 신규 진입: 기준일·후보 수 확인
+  // Most Played 신규 진입: 기준일·후보 수 확인 (후보 수는 플래그 기준 — 목록 이상 감지용)
   const mpCount = rows.filter((r) => r.is_new_entry_mp).length;
-  const baseline = await loadMostPlayedBaseline(today);
+  const baseline = await loadMostPlayedBaseline(today, db);
   const gate = mpEntryGate(baseline, mpCount);
-  if (!gate.ok) {
-    console.log(`  [S1] new_entry_mp SKIP(${gate.reason}): ${gate.message}`);
-    if (gate.alert) {
-      await sendPipelineAlert('S1 new_entry_mp', gate.message).catch((e) =>
-        console.error(`  ⚠️ 파이프라인 알림 실패: ${e.message}`));
-    }
-  }
+  if (!gate.ok) log(`  [S1] new_entry_mp SKIP(${gate.reason}): ${gate.message}`);
 
-  let emitted = 0;
+  // 최근 N일 기록 (후보 전체를 목록별로 한 번에 조회)
+  const lookback = lookbackDays();
+  const mpIds = gate.ok ? rows.filter((r) => r.is_new_entry_mp).map((r) => Number(r.app_id)) : [];
+  const wlIds = skipWishlist ? [] : rows.filter((r) => r.is_new_entry_wl).map((r) => Number(r.app_id));
+  const mpHist = await loadEntryHistory(mpIds, today, 'mp', lookback, db);
+  const wlHist = await loadEntryHistory(wlIds, today, 'wl', lookback, db);
+
+  const signals = [];
+  const skips = [];
   for (const row of rows) {
+    const appId = Number(row.app_id);
     // Most Played 신규 진입
     if (row.is_new_entry_mp && gate.ok) {
-      const suppress = await shouldSuppress(
-        row.app_id, 'new_entry_mp', row.concurrent_users, today
-      );
+      const suppress = await shouldSuppress(row.app_id, 'new_entry_mp', row.concurrent_users, today, db);
       if (suppress) {
-        console.log(`    SUPPRESS(${suppress}): ${row.title}`);
+        log(`    SUPPRESS(${suppress}): ${row.title}`);
+        skips.push({ row, type: 'new_entry_mp', reason: suppress });
         continue; // 기존 동작 유지: MP 억제 시 같은 게임의 WL 처리도 건너뜀
       }
-      const ok = await emitSignal(row.app_id, today, 'new_entry_mp', 'P0', {
-        rank: row.most_played_rank,
-        concurrent_users: row.concurrent_users,
-        genres: row.genres,
-        is_first_ever: row.is_first_ever_entry_mp
-      });
-      if (ok) {
-        console.log(`    ✅ new_entry_mp: ${row.title} (${row.most_played_rank}위)`);
-        emitted++;
+      const c = classifyEntry(mpHist.get(appId), today, lookback);
+      if (!c.emit) {
+        log(recentPresentLog('new_entry_mp', row.title, c));
+        skips.push({ row, type: 'new_entry_mp', reason: c.reason, detail: c });
+      } else {
+        // is_first_ever_entry_mp와 이력 조회는 같은 정의(오늘 이전 MP 기록 없음) — 어긋나면 기록만 남김
+        if (Boolean(row.is_first_ever_entry_mp) !== c.firstEver) {
+          log(`    ⚠️ is_first_ever_entry_mp(${row.is_first_ever_entry_mp})와 이력 조회(첫 진입 ${c.firstEver})가 다름: ${row.title} — 이력 기준 사용`);
+        }
+        signals.push({
+          row, type: 'new_entry_mp', priority: c.priority,
+          payload: {
+            rank: row.most_played_rank,
+            concurrent_users: row.concurrent_users,
+            genres: row.genres,
+            is_first_ever: c.firstEver,
+            last_seen_date: c.lastSeenDate,
+            absent_days: c.absentDays,
+          },
+        });
       }
     }
     // Wishlist 신규 진입
     if (row.is_new_entry_wl && !skipWishlist) {
-      const suppress = await shouldSuppress(
-        row.app_id, 'new_entry_wl', row.concurrent_users, today
-      );
-      if (suppress) continue;
-      const ok = await emitSignal(row.app_id, today, 'new_entry_wl', 'P0', {
-        wishlist_rank: row.wishlist_rank,
-        genres: row.genres
-      });
-      if (ok) {
-        console.log(`    ✅ new_entry_wl: ${row.title} (위시리스트 ${row.wishlist_rank}위)`);
-        emitted++;
+      const suppress = await shouldSuppress(row.app_id, 'new_entry_wl', row.concurrent_users, today, db);
+      if (suppress) {
+        skips.push({ row, type: 'new_entry_wl', reason: suppress });
+        continue;
       }
+      const c = classifyEntry(wlHist.get(appId), today, lookback);
+      if (!c.emit) {
+        log(recentPresentLog('new_entry_wl', row.title, c));
+        skips.push({ row, type: 'new_entry_wl', reason: c.reason, detail: c });
+        continue;
+      }
+      signals.push({
+        row, type: 'new_entry_wl', priority: c.priority,
+        payload: {
+          wishlist_rank: row.wishlist_rank,
+          genres: row.genres,
+          is_first_ever: c.firstEver,
+          last_seen_date: c.lastSeenDate,
+          absent_days: c.absentDays,
+        },
+      });
+    }
+  }
+
+  // 사유별 건수 요약
+  for (const type of ['new_entry_mp', 'new_entry_wl']) {
+    const n = skips.filter((s) => s.type === type && s.reason === 'RECENT_PRESENT').length;
+    if (n) log(`  [S1] ${type}: 최근 ${lookback}일 안에 기록이 있어 생략 ${n}건 (RECENT_PRESENT)`);
+  }
+  return { candidates: rows, mpCount, gate, lookback, signals, skips };
+}
+
+// skipWishlist: 당일 wishlist 단계가 failed면 new_entry_wl은 감지하지 않음 (Most Played만)
+async function detectNewEntry(today, { skipWishlist = false } = {}) {
+  console.log(`  [S1] 신규 진입 감지 중...${skipWishlist ? ' (wishlist failed → new_entry_wl 건너뜀)' : ''}`);
+  const plan = await planNewEntries(today, { skipWishlist });
+  if (plan.gate.alert) {
+    await sendPipelineAlert('S1 new_entry_mp', plan.gate.message).catch((e) =>
+      console.error(`  ⚠️ 파이프라인 알림 실패: ${e.message}`));
+  }
+
+  let emitted = 0;
+  for (const s of plan.signals) {
+    const ok = await emitSignal(s.row.app_id, today, s.type, s.priority, s.payload);
+    if (!ok) continue;
+    emitted++;
+    const again = s.payload.absent_days ? `, ${s.payload.absent_days}일 만에 재진입` : (s.payload.is_first_ever ? ', 역대 첫 진입' : '');
+    if (s.type === 'new_entry_mp') {
+      console.log(`    ✅ new_entry_mp [${s.priority}]: ${s.row.title} (${s.row.most_played_rank}위${again})`);
+    } else {
+      console.log(`    ✅ new_entry_wl [${s.priority}]: ${s.row.title} (위시리스트 ${s.row.wishlist_rank}위${again})`);
     }
   }
   console.log(`  [S1] 완료: ${emitted}개 신호 생성`);
   return emitted;
 }
-module.exports = { detectNewEntry, mpEntryGate, MP_NEW_ENTRY_MAX };
+module.exports = { detectNewEntry, planNewEntries, mpEntryGate, MP_NEW_ENTRY_MAX };

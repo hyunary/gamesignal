@@ -111,13 +111,22 @@ async function sendSignalAlert(signal, game) {
   `, [signal.app_id, signal.signal_id, JSON.stringify(embed)]);
 }
 // 신호 타입별 설명 문구 — 키는 각 signalN.js가 emitSignal에 넣는 payload 기준
-//   new_entry_mp    (signal1): rank, concurrent_users, genres, is_first_ever
-//   new_entry_wl    (signal1): wishlist_rank, genres
+//   new_entry_mp    (signal1): rank, concurrent_users, genres, is_first_ever, last_seen_date, absent_days
+//   new_entry_wl    (signal1): wishlist_rank, genres, is_first_ever, last_seen_date, absent_days
+//     (last_seen_date·absent_days: 재진입이면 마지막 기록일·그 뒤 일수, 첫 진입이면 null. 12/04 이전 신호에는 없음)
 //   traffic_revival (signal2): absent_days, ccu_pct, concurrent_users, baseline_ccu
 //   wishlist_surge  (signal3): curr_rank, prev_rank, change, baseline_date
 //   review_spike    (signal4): today_inc, avg7_inc, accel_x, pos_pct (review_pct는 더 이상 없음)
 //   composite       (signal5): composite_types, signal_count
 // 값이 비어 있으면 null/undefined를 찍지 않고 해당 부분을 생략한다.
+// 재진입 문구: "**15일 만에 재진입** (마지막 기록 11/19)" — absent_days가 없으면 null(줄 생략)
+function reentryLine(payload) {
+  const days = fmtNum(payload.absent_days);
+  if (!days) return null;
+  const last = formatDateOnly(payload.last_seen_date);
+  const [, m, d] = last ? last.split('-') : [];
+  return `**${days}일 만에 재진입**${last ? ` (마지막 기록 ${Number(m)}/${Number(d)})` : ''}`;
+}
 function buildDescription(signalType, payload = {}, stock = null) {
   const lines = [];
   switch (signalType) {
@@ -125,13 +134,24 @@ function buildDescription(signalType, payload = {}, stock = null) {
       const badge = payload.is_first_ever ? '🆕 **[역대 첫 진입]**' : '🔄 **[재진입]**';
       const rank = fmtNum(payload.rank);
       lines.push(`${badge} Steam Most Played Top 100에 ${rank ? `**${rank}위**로 ` : ''}진입했습니다.`);
+      if (!payload.is_first_ever) {
+        const again = reentryLine(payload);
+        if (again) lines.push(again);
+      }
       const ccu = fmtNum(payload.concurrent_users);
       if (ccu) lines.push(`동시접속자 **${ccu}명** 기록.`);
       break;
     }
     case 'new_entry_wl': {
       const rank = fmtNum(payload.wishlist_rank);
-      lines.push(`Steam Wishlist Top 50${rank ? ` **${rank}위**` : ''}에 처음 등장했습니다.`);
+      // is_first_ever가 명시적으로 false일 때만 재진입 (이전 신호 payload에는 이 키가 없음 → 기존 문구)
+      if (payload.is_first_ever === false) {
+        lines.push(`Steam Wishlist Top 50${rank ? ` **${rank}위**` : ''}에 다시 등장했습니다.`);
+        const again = reentryLine(payload);
+        if (again) lines.push(again);
+      } else {
+        lines.push(`Steam Wishlist Top 50${rank ? ` **${rank}위**` : ''}에 처음 등장했습니다.`);
+      }
       break;
     }
     case 'traffic_revival': {
