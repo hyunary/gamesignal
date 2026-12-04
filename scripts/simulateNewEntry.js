@@ -10,7 +10,7 @@
  * '새 기준으로 보낼 신호 수'를 출력한다. 비교용으로 함께 출력:
  *  - 플래그: 그날 is_new_entry_* = TRUE 인 게임 수 (스냅샷 그대로)
  *  - 실제: signals 테이블에 실제로 기록된 new_entry_* 수
- *  - 기존: 같은 날 기존 판정(게이트·억제 필터 통과)으로 보냈을 수 = 새 기준 + 최근 기록으로 생략된 수
+ *  - 14일전: 같은 게이트·억제 필터에서 '최근 14일 부재' 기준만 뺐을 때의 수 = 새 기준 + 최근 기록으로 생략된 수
  * 참고 표: 목록 행 수, 그리고 게이트(기준일 공백·후보 상한)·억제 필터·WL 단계 failed를 빼고
  *   플래그에 14일 기준만 적용한 수 — 게이트·필터 때문에 빠지는 신호는 사유와 함께 따로 나열
  * 모든 조회는 BEGIN TRANSACTION READ ONLY 안에서 하고 끝에 ROLLBACK — 쓰기 쿼리는 DB가 거부한다.
@@ -51,7 +51,7 @@ const pad = (v, n) => String(v).padStart(n);
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
     console.log(`📋 신규 진입 시뮬레이션 ${from} ~ ${to} (읽기 전용 · 신호 저장·발송 없음)\n`);
-    console.log('날짜   |  MP 플래그 실제 기존 → 새(P0/P1)  |  WL 플래그 실제 기존 → 새(P0/P1)  | 비고');
+    console.log('날짜   |  MP 플래그 실제 14일전 → 새(P0/P1) |  WL 플래그 실제 14일전 → 새(P0/P1) | 비고');
     console.log('-------+-----------------------------------+-----------------------------------+------');
 
     for (const date of dateRange(from, to)) {
@@ -90,6 +90,7 @@ const pad = (v, n) => String(v).padStart(n);
 
       const notes = [];
       if (!plan.gate.ok) notes.push(`MP ${plan.gate.reason}`);
+      else if (plan.baselineGapDays >= 2) notes.push(`MP 기준일 간격 ${plan.baselineGapDays}일`);
       if (skipWishlist) notes.push('WL 단계 failed');
       console.log(
         `${shortDate(date).padEnd(6)} | ${pad(flag.mp, 7)} ${pad(actual.mp, 4)} ${pad(d.mpOld, 4)} → ${pad(d.mpNew, 3)} (${d.mpP0}/${d.mpP1})`.padEnd(42)
@@ -129,9 +130,9 @@ const pad = (v, n) => String(v).padStart(n);
 
     console.log('-------+-----------------------------------+-----------------------------------+------');
     const pct = (a, b) => (b ? `${Math.round((1 - a / b) * 100)}% 감소` : '-');
-    console.log(`합계   | MP 플래그 ${total.mpFlag} · 실제 ${total.mpActual} · 기존 ${total.mpOld} → 새 ${total.mpNew} (P0 ${total.mpP0} / P1 ${total.mpP1}) · 기존 대비 ${pct(total.mpNew, total.mpOld)}`);
-    console.log(`       | WL 플래그 ${total.wlFlag} · 실제 ${total.wlActual} · 기존 ${total.wlOld} → 새 ${total.wlNew} (P0 ${total.wlP0} / P1 ${total.wlP1}) · 기존 대비 ${pct(total.wlNew, total.wlOld)}`);
-    console.log(`       | 합계 기존 ${total.mpOld + total.wlOld} → 새 ${total.mpNew + total.wlNew} · ${pct(total.mpNew + total.wlNew, total.mpOld + total.wlOld)} (기간 ${lookback ?? '-'}일)`);
+    console.log(`합계   | MP 플래그 ${total.mpFlag} · 실제 ${total.mpActual} · 14일전 ${total.mpOld} → 새 ${total.mpNew} (P0 ${total.mpP0} / P1 ${total.mpP1}) · 14일 기준으로 ${pct(total.mpNew, total.mpOld)}`);
+    console.log(`       | WL 플래그 ${total.wlFlag} · 실제 ${total.wlActual} · 14일전 ${total.wlOld} → 새 ${total.wlNew} (P0 ${total.wlP0} / P1 ${total.wlP1}) · 14일 기준으로 ${pct(total.wlNew, total.wlOld)}`);
+    console.log(`       | 합계 14일전 ${total.mpOld + total.wlOld} → 새 ${total.mpNew + total.wlNew} · ${pct(total.mpNew + total.wlNew, total.mpOld + total.wlOld)} (기간 ${lookback ?? '-'}일)`);
 
     console.log('\n새 기준으로 남는 신호:');
     for (const s of kept) {

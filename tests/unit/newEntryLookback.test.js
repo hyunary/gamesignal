@@ -190,8 +190,8 @@ test('S1: NEW_ENTRY_LOOKBACK_DAYS=7 → 10일 전 기록은 기간 밖이라 재
   assert.equal(r.emitted[0].payload.absent_days, 10);
   assert.equal(db.historyQueries[0].params[2], 7);
 });
-test('S1: 기준일 공백(BASELINE_GAP)이면 MP 이력 조회 없이 기존대로 건너뜀', async () => {
-  db.baselineDate = ago(3);
+test('S1: 기준일 간격 7일 초과(BASELINE_GAP)면 MP 이력 조회 없이 건너뜀', async () => {
+  db.baselineDate = ago(8);
   try {
     const r = await runS1({ rows: [mp(40)], history: [] });
     assert.equal(r.emitted.length, 0);

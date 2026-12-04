@@ -6,31 +6,46 @@ const { shouldSuppress } = require('./filters');
 const { emitSignal } = require('./emit');
 const { sendPipelineAlert } = require('../notifications/discord');
 
-// 하루 new_entry_mp 후보가 이 수를 넘으면 비정상으로 보고 신호를 만들지 않음 (평소 하루 몇 개 수준)
+// 하루 new_entry_mp 신호가 이 수를 넘으면 비정상으로 보고 신호를 만들지 않음 (14일 기준 적용 후 평소 하루 0~6개)
 // 12/03: 12/02 실행 누락으로 Top 100 전부(98건)가 신규 진입으로 판정돼 가짜 P0 알림 발송
 const MP_NEW_ENTRY_MAX = parseInt(process.env.MP_NEW_ENTRY_MAX) || 30;
+const DEFAULT_MP_BASELINE_MAX_GAP = 7;
 
 /**
- * new_entry_mp 신호를 만들어도 되는지 판단 (순수 함수 — 테스트 대상)
+ * 기준일 최대 간격(일) — env MP_BASELINE_MAX_GAP, 기본 7. 1 이상 정수가 아니면 기본값 + 경고
+ * 실행이 하루 빠져도(간격 2일) 판정은 진행 — 재진입 노이즈는 최근 14일 부재 기준이 거름.
+ * 간격이 이보다 크면 비교 기준이 너무 오래돼 판정 보류.
+ */
+function mpBaselineMaxGap(raw = process.env.MP_BASELINE_MAX_GAP) {
+  if (raw === undefined || raw === '') return DEFAULT_MP_BASELINE_MAX_GAP;
+  const n = Number(raw);
+  if (Number.isInteger(n) && n >= 1) return n;
+  console.warn(`  ⚠️ MP_BASELINE_MAX_GAP 값이 잘못됨(${raw}) — 기본 ${DEFAULT_MP_BASELINE_MAX_GAP}일 사용`);
+  return DEFAULT_MP_BASELINE_MAX_GAP;
+}
+
+/**
+ * new_entry_mp 판정 게이트 (순수 함수 — 테스트 대상)
  *  - 기준일 없음(첫 실행) → SKIP
- *  - 기준일 간격 2일 이상 → SKIP (여러 날 누적 변동을 '신규 진입'으로 볼 수 없음, PR #13 S3와 같은 원칙)
- *  - 후보 수 > MP_NEW_ENTRY_MAX → 중단 + 파이프라인 알림
+ *  - 기준일 간격 > maxGap(기본 7일) → SKIP
+ *  - signalCount(최근 14일 부재 기준·억제 필터를 거친 뒤 남은 MP 신호 수) > max → 중단 + 파이프라인 알림
+ *    signalCount를 넘기지 않으면(null) 기준일만 판단 — 이력 조회 전에 쓰는 1단계
  * 반환: { ok: true } | { ok: false, reason, message, alert }
  */
-function mpEntryGate(baseline, candidateCount, max = MP_NEW_ENTRY_MAX) {
+function mpEntryGate(baseline, signalCount = null, { max = MP_NEW_ENTRY_MAX, maxGap = mpBaselineMaxGap() } = {}) {
   if (!baseline) {
     return { ok: false, reason: 'NO_BASELINE', message: '비교할 이전 Most Played 기록 없음 (첫 실행)', alert: false };
   }
-  if (baseline.gapDays >= 2) {
+  if (baseline.gapDays > maxGap) {
     return {
       ok: false, reason: 'BASELINE_GAP', alert: false,
-      message: `기준일 간격 ${baseline.gapDays}일 (기준 ${shortDate(baseline.date)}) — 실행이 빠진 날이 있어 신규 진입 판정 보류`,
+      message: `기준일 간격 ${baseline.gapDays}일 > ${maxGap}일 (기준 ${shortDate(baseline.date)}) — 비교 기준이 너무 오래돼 신규 진입 판정 보류`,
     };
   }
-  if (candidateCount > max) {
+  if (signalCount !== null && signalCount > max) {
     return {
       ok: false, reason: 'TOO_MANY', alert: true,
-      message: `new_entry_mp 후보 ${candidateCount}개 > 상한 ${max}개 (기준 ${shortDate(baseline.date)}) — 비정상으로 보고 신호 생성 중단`,
+      message: `new_entry_mp 신호 ${signalCount}개 > 상한 ${max}개 (최근 14일 부재 기준 적용 후, 기준 ${shortDate(baseline.date)}) — 비정상으로 보고 신호 생성 중단`,
     };
   }
   return { ok: true };
@@ -69,11 +84,12 @@ async function planNewEntries(today, { skipWishlist = false, db = pool, log = co
   `, [today]);
   log(`  [S1] 후보: ${rows.length}개`);
 
-  // Most Played 신규 진입: 기준일·후보 수 확인 (후보 수는 플래그 기준 — 목록 이상 감지용)
+  // Most Played 신규 진입 1단계: 기준일 확인 (신호 수 상한은 판정 뒤 2단계)
   const mpCount = rows.filter((r) => r.is_new_entry_mp).length;
   const baseline = await loadMostPlayedBaseline(today, db);
-  const gate = mpEntryGate(baseline, mpCount);
+  let gate = mpEntryGate(baseline);
   if (!gate.ok) log(`  [S1] new_entry_mp SKIP(${gate.reason}): ${gate.message}`);
+  else if (baseline.gapDays >= 2) log(`  [S1] 기준일 간격 ${baseline.gapDays}일 (기준 ${shortDate(baseline.date)}) — 판정 진행`);
 
   // 최근 N일 기록 (후보 전체를 목록별로 한 번에 조회)
   const lookback = lookbackDays();
@@ -142,12 +158,23 @@ async function planNewEntries(today, { skipWishlist = false, db = pool, log = co
     }
   }
 
+  // Most Played 신규 진입 2단계: 최근 14일 부재 기준·억제 필터를 거친 뒤 남은 신호 수 상한
+  if (gate.ok) {
+    const mpSignals = signals.filter((x) => x.type === 'new_entry_mp');
+    gate = mpEntryGate(baseline, mpSignals.length);
+    if (!gate.ok) {
+      log(`  [S1] new_entry_mp SKIP(${gate.reason}): ${gate.message}`);
+      for (const x of mpSignals) skips.push({ row: x.row, type: x.type, reason: gate.reason });
+      for (let i = signals.length - 1; i >= 0; i--) if (signals[i].type === 'new_entry_mp') signals.splice(i, 1);
+    }
+  }
+
   // 사유별 건수 요약
   for (const type of ['new_entry_mp', 'new_entry_wl']) {
     const n = skips.filter((s) => s.type === type && s.reason === 'RECENT_PRESENT').length;
     if (n) log(`  [S1] ${type}: 최근 ${lookback}일 안에 기록이 있어 생략 ${n}건 (RECENT_PRESENT)`);
   }
-  return { candidates: rows, mpCount, gate, lookback, signals, skips };
+  return { candidates: rows, mpCount, gate, baselineGapDays: baseline?.gapDays ?? null, lookback, signals, skips };
 }
 
 // skipWishlist: 당일 wishlist 단계가 failed면 new_entry_wl은 감지하지 않음 (Most Played만)
@@ -174,4 +201,4 @@ async function detectNewEntry(today, { skipWishlist = false } = {}) {
   console.log(`  [S1] 완료: ${emitted}개 신호 생성`);
   return emitted;
 }
-module.exports = { detectNewEntry, planNewEntries, mpEntryGate, MP_NEW_ENTRY_MAX };
+module.exports = { detectNewEntry, planNewEntries, mpEntryGate, mpBaselineMaxGap, MP_NEW_ENTRY_MAX };
