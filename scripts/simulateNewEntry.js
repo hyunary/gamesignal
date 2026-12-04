@@ -11,12 +11,15 @@
  *  - 플래그: 그날 is_new_entry_* = TRUE 인 게임 수 (스냅샷 그대로)
  *  - 실제: signals 테이블에 실제로 기록된 new_entry_* 수
  *  - 기존: 같은 날 기존 판정(게이트·억제 필터 통과)으로 보냈을 수 = 새 기준 + 최근 기록으로 생략된 수
+ * 참고 표: 목록 행 수, 그리고 게이트(기준일 공백·후보 상한)·억제 필터·WL 단계 failed를 빼고
+ *   플래그에 14일 기준만 적용한 수 — 게이트·필터 때문에 빠지는 신호는 사유와 함께 따로 나열
  * 모든 조회는 BEGIN TRANSACTION READ ONLY 안에서 하고 끝에 ROLLBACK — 쓰기 쿼리는 DB가 거부한다.
  */
 const pool = require('../src/db/pool');
 const { planNewEntries } = require('../src/signals/signal1');
 const { getRunStatus } = require('../src/db/queries');
 const { shortDate } = require('../src/db/wishlistBaseline');
+const { loadEntryHistory, classifyEntry } = require('../src/db/entryHistory');
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -42,6 +45,8 @@ const pad = (v, n) => String(v).padStart(n);
   const client = await pool.connect();
   const total = { mpFlag: 0, mpActual: 0, mpOld: 0, mpNew: 0, mpP0: 0, mpP1: 0, wlFlag: 0, wlActual: 0, wlOld: 0, wlNew: 0, wlP0: 0, wlP1: 0 };
   const kept = [];
+  const dropped = []; // 14일 기준은 통과했지만 게이트·억제 필터로 빠진 신호
+  const ref = [];     // 참고 표 (목록 행 수, 14일 기준만 적용한 수)
   let lookback = null;
   try {
     await client.query('BEGIN TRANSACTION READ ONLY');
@@ -53,7 +58,9 @@ const pad = (v, n) => String(v).padStart(n);
       const { rows: [flag] } = await client.query(`
         SELECT COUNT(*) FILTER (WHERE is_new_entry_mp)::int AS mp,
                COUNT(*) FILTER (WHERE is_new_entry_wl)::int AS wl,
-               COUNT(*)::int AS snapshots
+               COUNT(*)::int AS snapshots,
+               COUNT(most_played_rank)::int AS mp_rows,
+               COUNT(wishlist_rank)::int AS wl_rows
         FROM game_snapshots WHERE snapshot_date = $1
       `, [date]);
       const { rows: [actual] } = await client.query(`
@@ -93,6 +100,31 @@ const pad = (v, n) => String(v).padStart(n);
       total.mpFlag += flag.mp; total.wlFlag += flag.wl; total.mpActual += actual.mp; total.wlActual += actual.wl;
       for (const k of ['mpOld', 'mpNew', 'mpP0', 'mpP1', 'wlOld', 'wlNew', 'wlP0', 'wlP1']) total[k] += d[k];
       for (const s of plan.signals) kept.push({ date, ...s });
+
+      // 참고: 게이트·억제 필터 없이 플래그에 14일 기준만 적용
+      const { rows: flagged } = await client.query(`
+        SELECT s.app_id, g.title, s.most_played_rank, s.wishlist_rank, s.is_new_entry_mp, s.is_new_entry_wl
+        FROM game_snapshots s JOIN games g USING(app_id)
+        WHERE s.snapshot_date = $1 AND (s.is_new_entry_mp OR s.is_new_entry_wl)
+      `, [date]);
+      const ruleOnly = { mp: 0, wl: 0 };
+      for (const [list, flagKey, type] of [['mp', 'is_new_entry_mp', 'new_entry_mp'], ['wl', 'is_new_entry_wl', 'new_entry_wl']]) {
+        const rowsL = flagged.filter((r) => r[flagKey]);
+        const hist = await loadEntryHistory(rowsL.map((r) => Number(r.app_id)), date, list, plan.lookback, client);
+        for (const r of rowsL) {
+          const c = classifyEntry(hist.get(Number(r.app_id)), date, plan.lookback);
+          if (!c.emit) continue;
+          ruleOnly[list]++;
+          if (plan.signals.some((x) => x.type === type && Number(x.row.app_id) === Number(r.app_id))) continue;
+          // 14일 기준은 통과했지만 게이트·필터로 빠진 신호 — 사유
+          const skip = plan.skips.find((x) => Number(x.row.app_id) === Number(r.app_id) && (x.type === type || x.type === 'new_entry_mp'));
+          let reason = skip ? skip.reason : '?';
+          if (list === 'mp' && !plan.gate.ok) reason = plan.gate.reason;
+          if (list === 'wl' && skipWishlist) reason = 'WL 단계 failed';
+          dropped.push({ date, type, priority: c.priority, title: r.title, rank: list === 'mp' ? r.most_played_rank : r.wishlist_rank, c, reason });
+        }
+      }
+      ref.push({ date, mpRows: flag.mp_rows, wlRows: flag.wl_rows, mpFlag: flag.mp, wlFlag: flag.wl, ...ruleOnly });
     }
 
     console.log('-------+-----------------------------------+-----------------------------------+------');
@@ -109,6 +141,20 @@ const pad = (v, n) => String(v).padStart(n);
       console.log(`  ${shortDate(s.date).padEnd(6)} [${s.priority}] ${where.padEnd(9)} ${s.row.title} — ${why}`);
     }
     if (!kept.length) console.log('  (없음)');
+
+    console.log('\n참고 — 목록 행 수와, 게이트·억제 필터 없이 플래그에 14일 기준만 적용한 수:');
+    console.log('날짜   | MP행 WL행 | MP 플래그 → 14일 기준 | WL 플래그 → 14일 기준');
+    for (const r of ref) {
+      console.log(`${shortDate(r.date).padEnd(6)} | ${pad(r.mpRows, 4)} ${pad(r.wlRows, 4)} | ${pad(r.mpFlag, 9)} → ${pad(r.mp, 3)}${' '.repeat(9)}| ${pad(r.wlFlag, 9)} → ${pad(r.wl, 3)}`);
+    }
+    const sum = (k) => ref.reduce((a, r) => a + r[k], 0);
+    console.log(`합계   |           | ${pad(sum('mpFlag'), 9)} → ${pad(sum('mp'), 3)}${' '.repeat(9)}| ${pad(sum('wlFlag'), 9)} → ${pad(sum('wl'), 3)}`);
+    console.log('\n14일 기준은 통과했지만 게이트·억제 필터로 빠지는 신호:');
+    for (const x of dropped) {
+      const why = x.c.firstEver ? '역대 첫 진입' : `${x.c.absentDays}일 만에 재진입 (마지막 ${shortDate(x.c.lastSeenDate)})`;
+      console.log(`  ${shortDate(x.date).padEnd(6)} [${x.priority}] ${(x.type === 'new_entry_mp' ? 'MP' : 'WL') + ' ' + x.rank + '위'} ${x.title} — ${why} · 빠진 사유 ${x.reason}`);
+    }
+    if (!dropped.length) console.log('  (없음)');
   } finally {
     await client.query('ROLLBACK').catch(() => {});
     client.release();
