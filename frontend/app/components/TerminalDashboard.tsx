@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import PageHeading from '@/app/components/PageHeading';
+import { shortSignalLabel, signalTypeLabel } from '@/app/lib/signalLabels.mjs';
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -72,27 +73,10 @@ interface Props {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-const SIGNAL_LABELS: Record<string, string> = {
-  new_entry_mp:    '진입',
-  new_entry_wl:    'WL 진입',
-  traffic_revival: 'REVIVAL',
-  wishlist_surge:  'WL SURGE',
-  review_spike:    'REVIEW ↑',
-};
-
-function getLabel(s: Signal) {
-  if (s.signal_type === 'new_entry_mp') {
-    if (s.is_first_ever_entry_mp) return '첫 진입';
-    if (s.last_entry_date) {
-      const days = Math.round(
-        (new Date(s.signal_date).getTime() - new Date(s.last_entry_date).getTime())
-        / (1000 * 60 * 60 * 24)
-      );
-      return days > 0 ? `${days}일만에 재진입` : '재진입';
-    }
-    return '재진입';
-  }
-  return SIGNAL_LABELS[s.signal_type] || s.signal_type;
+// 라벨은 priority가 아니라 signal_type 기준 (lib/signalLabels.mjs)
+//  - 재진입 일수: payload.absent_days 우선 (Discord 'N일 만에 재진입'과 같음), 없으면 직전 신호일과의 차이
+function getLabel(s: Signal): string {
+  return shortSignalLabel(s);
 }
 
 function getRank(s: Signal): string | null {
@@ -211,7 +195,8 @@ function SignalCard({ signal, ccuPoints }: { signal: Signal; ccuPoints: { date: 
     ? `게임명 확인 중 · app id ${signal.app_id}`
     : signal.title;
 
-  const tierLabel = ({ P0: 'Most Played Top 100 진입', P1: '긍정 리뷰 급상승', P2: 'Wish List 급상승' } as Record<string, string>)[signal.priority] ?? signal.priority;
+  // 색은 priority(P0/P1), 라벨은 signal_type — 재진입(P1)이 '긍정 리뷰 급상승'으로 보이지 않게
+  const tierLabel: string = signalTypeLabel(signal);
 
   return (
     <article
@@ -375,17 +360,18 @@ export default function TerminalDashboard({
 
   const totalCount = signalCounts?.total ?? signals.length;
 
+  // 필터·안내는 등급(priority) 기준 — 등급마다 여러 신호 종류가 섞이므로 종류 이름을 붙이지 않음
   const filterLabels: Record<string, string> = {
     ALL: '전체',
-    P0: 'Top 100 진입',
-    P1: '긍정 리뷰',
-    P2: '위시리스트',
+    P0: 'P0 즉시',
+    P1: 'P1 중요',
+    P2: 'P2 관찰',
   };
 
   const tierGuide: { priority: string; fg: string; bg: string; desc: string }[] = [
-    { priority: 'P0', fg: 'var(--p0)', bg: 'var(--p0-soft)', desc: 'Most Played Top 100 진입 · 즉시 확인' },
-    { priority: 'P1', fg: 'var(--p1)', bg: 'var(--p1-soft)', desc: '긍정 리뷰 급상승 · 중요 변화' },
-    { priority: 'P2', fg: 'var(--p2)', bg: 'var(--p2-soft)', desc: 'Wish List 급상승 · 지속 관찰' },
+    { priority: 'P0', fg: 'var(--p0)', bg: 'var(--p0-soft)', desc: 'Top 100·Wish List 첫 진입, 트래픽 부활, 위시리스트 급상승 · 즉시 확인' },
+    { priority: 'P1', fg: 'var(--p1)', bg: 'var(--p1-soft)', desc: '14일 넘게 빠졌다 돌아온 재진입, 긍정 리뷰 급상승 · 중요 변화' },
+    { priority: 'P2', fg: 'var(--p2)', bg: 'var(--p2-soft)', desc: '지속 관찰' },
   ];
 
   return (

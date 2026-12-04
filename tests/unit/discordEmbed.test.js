@@ -54,6 +54,30 @@ test('전 신호 타입: payload가 비어 있어도 undefined/null/NaN 없음',
   }
 });
 
+// ── 1-1) 신규 진입: 재진입 'N일 만에 재진입' (최근 14일 부재 기준) ─────
+test('new_entry_mp: 재진입이면 N일 만에 재진입 + 마지막 기록일, 첫 진입이면 줄 없음', () => {
+  const re = buildDescription('new_entry_mp', { rank: 31, concurrent_users: 12000, is_first_ever: false, last_seen_date: '2026-11-19', absent_days: 15 });
+  assert.equal(re, '🔄 **[재진입]** Steam Most Played Top 100에 **31위**로 진입했습니다.\n**15일 만에 재진입** (마지막 기록 11/19)\n동시접속자 **12,000명** 기록.');
+  const first = buildDescription('new_entry_mp', { rank: 12, concurrent_users: 58210, is_first_ever: true, last_seen_date: null, absent_days: null });
+  assert.doesNotMatch(first, /만에 재진입/);
+  assert.doesNotMatch(first, BAD);
+});
+test('new_entry_mp: 이전 payload(absent_days 없음)는 기존 문구 그대로', () => {
+  const d = buildDescription('new_entry_mp', { rank: 12, concurrent_users: 58210, is_first_ever: false });
+  assert.equal(d, '🔄 **[재진입]** Steam Most Played Top 100에 **12위**로 진입했습니다.\n동시접속자 **58,210명** 기록.');
+});
+test('new_entry_wl: 재진입은 다시 등장 + N일 만에 재진입, 첫 진입·이전 payload는 처음 등장', () => {
+  assert.equal(
+    buildDescription('new_entry_wl', { wishlist_rank: 7, is_first_ever: false, last_seen_date: '2026-10-02', absent_days: 63 }),
+    'Steam Wishlist Top 50 **7위**에 다시 등장했습니다.\n**63일 만에 재진입** (마지막 기록 10/2)');
+  assert.equal(buildDescription('new_entry_wl', { wishlist_rank: 7, is_first_ever: true, last_seen_date: null, absent_days: null }),
+    'Steam Wishlist Top 50 **7위**에 처음 등장했습니다.');
+  assert.equal(buildDescription('new_entry_wl', { wishlist_rank: 7 }), 'Steam Wishlist Top 50 **7위**에 처음 등장했습니다.');
+  // absent_days 없이 재진입 플래그만 → N일 문구만 생략, last_seen_date만 있어도 null 미표기
+  const d = buildDescription('new_entry_wl', { wishlist_rank: 7, is_first_ever: false, last_seen_date: '2026-10-02' });
+  assert.equal(d, 'Steam Wishlist Top 50 **7위**에 다시 등장했습니다.');
+});
+
 // ── 2) 상장사 표시 ───────────────────────────────────────────────────
 test('normalizeStock: company_name이 null이면 null → 회사 줄 생략', () => {
   assert.equal(normalizeStock(noStockRow), null);
