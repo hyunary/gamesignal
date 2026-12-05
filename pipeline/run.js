@@ -1,6 +1,9 @@
 require('../src/utils/env').loadEnv();
 const fs = require('fs');
 const { spawnSync } = require('child_process');
+const {
+  EXIT_SOURCE_ANOMALY, countSourceAnomalyStreak, sourceReason, buildSourceWarningEmbed,
+} = require('../src/utils/sourceAnomaly');
 
 const MIN = 60 * 1000;
 const envMs = (name, fallback) => parseInt(process.env[name]) || fallback;
@@ -17,7 +20,8 @@ const fmt = (ms) => (ms >= MIN ? `${Math.round(ms / MIN)}분` : `${Math.round(ms
  */
 const STEPS = [
   { label: '1/5 Most Played', script: 'src/collectors/mostPlayed.js', source: 'most_played', timeoutMs: envMs('STEP_TIMEOUT_MOST_PLAYED_MS', 15 * MIN) },
-  { label: '2/5 Wishlist',    script: 'src/collectors/wishlist.js',   source: 'wishlist',    timeoutMs: envMs('STEP_TIMEOUT_WISHLIST_MS', 8 * MIN) },
+  // sourceAnomalyExit: 수집기가 EXIT_SOURCE_ANOMALY(3)로 끝나면 '소스 이상으로 건너뜀' — 파이프라인 실패로 보지 않고 경고만
+  { label: '2/5 Wishlist',    script: 'src/collectors/wishlist.js',   source: 'wishlist',    timeoutMs: envMs('STEP_TIMEOUT_WISHLIST_MS', 8 * MIN), sourceAnomalyExit: true },
   // 리뷰 수집기 내부 상한(REVIEWS_BUDGET_MS 15분) + 마감 여유 2분
   { label: '3/5 리뷰',        script: 'src/collectors/reviews.js',    source: 'reviews',     timeoutMs: envMs('STEP_TIMEOUT_REVIEWS_MS', 17 * MIN) },
   { label: '4/5 appdetails',  script: 'src/collectors/steamApi.js',   source: 'appdetails',  timeoutMs: envMs('STEP_TIMEOUT_APPDETAILS_MS', 17 * MIN) },
@@ -80,6 +84,10 @@ async function runStep(step, deps) {
   } else if (r.error) {
     outcome = 'failed';
     message = `실행 오류: ${r.error.message}`;
+  } else if (step.sourceAnomalyExit && r.status === EXIT_SOURCE_ANOMALY) {
+    // 외부 소스 이상으로 저장만 건너뜀 (pipeline_runs는 수집기가 failed로 마감) — 실패 알림 대신 경고는 runPipeline에서
+    outcome = 'source_skipped';
+    message = '소스 이상으로 저장 건너뜀';
   } else if (r.status !== 0) {
     outcome = 'failed';
     message = r.signal ? `시그널 ${r.signal}로 종료` : `exit code ${r.status}`;
@@ -87,6 +95,8 @@ async function runStep(step, deps) {
 
   if (outcome === 'ok') {
     console.log(`[${step.label}] 완료 ✅ (${durationSec}초)`);
+  } else if (outcome === 'source_skipped') {
+    console.warn(`[${step.label}] ⚠️ 소스 이상으로 저장 건너뜀 (${durationSec}초) — 파이프라인은 계속, 실패로 보지 않음`);
   } else {
     console.error(`[${step.label}] ${outcome === 'timeout' ? '⏰ 타임아웃' : '실패'} ❌ (${durationSec}초): ${message}`);
     // kill되면 수집기의 finally가 실행되지 못하므로 남은 'running' 행을 여기서 마감
@@ -110,7 +120,39 @@ function withTimeout(promise, ms, label) {
   return Promise.race([promise, t]).finally(() => clearTimeout(timer));
 }
 
-const OUTCOME_LABEL = { ok: '✅ ok', timeout: '⏰ timeout', failed: '❌ failed', skipped: '⏭️ skipped' };
+const OUTCOME_LABEL = { ok: '✅ ok', timeout: '⏰ timeout', failed: '❌ failed', skipped: '⏭️ skipped', source_skipped: '⚠️ skipped(소스 이상)' };
+
+/**
+ * 소스 이상으로 건너뛴 단계마다 Discord 경고 1건 — '⚠️ SteamSpy 이상 — 위시리스트 수집 건너뜀 (N일째)'
+ * N = pipeline_runs 기준 연속 소스 이상 일수 (오늘 포함), 3일 이상이면 '소스 점검 필요'
+ * deps: { today, loadRecentRuns(source, date, days), warn(embed) } — 테스트 주입용
+ * 경고 실패는 파이프라인 결과에 영향 없음. 요약 표 메모도 여기서 채움
+ */
+async function warnSourceSkips(results, deps) {
+  for (const r of results.filter((x) => x.outcome === 'source_skipped')) {
+    let days = null;
+    let reason = null;
+    let detail = null;
+    try {
+      const rows = await deps.loadRecentRuns(r.source, deps.today, 30);
+      const todayRow = rows.find((x) => x.run_date === deps.today);
+      days = countSourceAnomalyStreak(rows[0]?.run_date === deps.today ? rows : []);
+      reason = sourceReason(todayRow);
+      detail = todayRow?.error_message ?? null;
+      if (!days) days = null; // 오늘 행이 소스 이상으로 기록되지 않았으면 일수 미상
+    } catch (e) {
+      console.error(`[${r.label}] 연속 일수 조회 실패: ${e.message}`);
+    }
+    r.message = `${reason ? `${reason} · ` : ''}${days ? `${days}일째` : '일수 확인 실패'}`;
+    const embed = buildSourceWarningEmbed({ days, reason, detail, today: deps.today });
+    console.warn(`⚠️ ${embed.title}`);
+    try {
+      await deps.warn(embed);
+    } catch (e) {
+      console.error(`[${r.label}] 경고 전송 실패: ${e.message}`);
+    }
+  }
+}
 
 // GitHub Actions 실행 요약 (Job Summary) — 오케스트레이터가 로그 없이 결과 확인
 function writeStepSummary(today, results, totalSec) {
@@ -132,8 +174,8 @@ function writeStepSummary(today, results, totalSec) {
 async function runPipeline() {
   // 의존 모듈은 여기서 로드 (테스트에서 runStep만 import할 때 DB 연결 불필요)
   const { runSignalEngine } = require('../src/signals/engine');
-  const { sendPipelineAlert } = require('../src/notifications/discord');
-  const { failStaleRuns } = require('../src/db/queries');
+  const { sendPipelineAlert, sendPipelineWarning } = require('../src/notifications/discord');
+  const { failStaleRuns, loadRecentRuns } = require('../src/db/queries');
 
   const selection = parseSteps(process.env.PIPELINE_STEPS);
   const startTime = Date.now();
@@ -155,6 +197,8 @@ async function runPipeline() {
       results.push({ label: step.label, source: step.source, outcome: 'skipped', durationSec: 0, message: `steps=${selection.label}` });
     }
   }
+  // 소스 이상으로 건너뛴 단계 → 실패 알림 대신 경고 1건
+  await warnSourceSkips(results, { today, loadRecentRuns, warn: sendPipelineWarning });
 
   // 5단계: 신호 엔진 — all이면 수집 결과와 무관하게 반드시 실행, 단계 선택 시엔 명시한 경우만
   const engine = { label: '5/5 신호 엔진', source: ENGINE_KEY, outcome: 'ok', durationSec: 0, message: null };
@@ -187,13 +231,16 @@ function finish(today, results, startTime) {
   const totalSec = Math.round((Date.now() - startTime) / 1000);
   writeStepSummary(today, results, totalSec);
 
-  // 한 단계라도 실패/timeout이면 exit 1 → workflow 실패 알림. (partial은 수집기가 exit 0, skipped는 정상)
+  // 한 단계라도 실패/timeout이면 exit 1 → workflow 실패 알림.
+  // (partial은 수집기가 exit 0, skipped는 정상, source_skipped는 경고만 — 성공으로 끝나 늦은 cron 재실행도 막음)
   const anyFailed = results.some((r) => r.outcome === 'failed' || r.outcome === 'timeout');
-  console.log(anyFailed ? `\n⚠️ 파이프라인 종료 — 실패 단계 있음 (${totalSec}초)` : `\n✅ 전체 파이프라인 완료 (${totalSec}초)`);
+  const sourceSkipped = results.filter((r) => r.outcome === 'source_skipped').map((r) => r.label);
+  const note = sourceSkipped.length ? ` · 소스 이상으로 건너뜀: ${sourceSkipped.join(', ')}` : '';
+  console.log(anyFailed ? `\n⚠️ 파이프라인 종료 — 실패 단계 있음 (${totalSec}초)${note}` : `\n✅ 전체 파이프라인 완료 (${totalSec}초)${note}`);
   return anyFailed ? 1 : 0;
 }
 
-module.exports = { runStep, withTimeout, fmt, parseSteps, STEPS, STEP_KEYS };
+module.exports = { runStep, withTimeout, fmt, parseSteps, finish, warnSourceSkips, STEPS, STEP_KEYS };
 
 if (require.main === module) {
   runPipeline()

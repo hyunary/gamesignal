@@ -70,6 +70,19 @@ async function clearStaleMostPlayed(date, keepAppIds, db = pool) {
   `, [date, keepAppIds]);
   return rowCount;
 }
+/**
+ * source의 최근 pipeline_runs (uptoDate 포함, run_date 내림차순, 최근 days일) — 연속 소스 이상 일수 계산용
+ * (run_date, source)는 UNIQUE라 날짜당 1행
+ */
+async function loadRecentRuns(source, uptoDate, days = 30, db = pool) {
+  const { rows } = await db.query(`
+    SELECT run_date::text AS run_date, status, error_message
+    FROM pipeline_runs
+    WHERE source = $1 AND run_date <= $2::date AND run_date > $2::date - $3::int
+    ORDER BY run_date DESC
+  `, [source, uptoDate, days]);
+  return rows;
+}
 // pipeline_runs 시작 기록
 async function startPipelineRun(source) {
   // KST 기준 오늘 날짜 (UTC+9)
@@ -128,4 +141,4 @@ async function getRunStatus(runDate, source, db = pool) {
   `, [runDate, source]);
   return rows[0]?.status ?? null;
 }
-module.exports = { upsertGame, upsertSnapshot, clearStaleMostPlayed, startPipelineRun, finishPipelineRun, failStaleRuns, getRunStatus };
+module.exports = { upsertGame, upsertSnapshot, clearStaleMostPlayed, loadRecentRuns, startPipelineRun, finishPipelineRun, failStaleRuns, getRunStatus };
