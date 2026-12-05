@@ -158,12 +158,20 @@ function stub(rel, exports) {
   require.cache[file] = { id: file, filename: file, loaded: true, exports };
   stubbed[rel] = exports;
 }
-const state = { wishlistStatus: null, calls: [], emitted: [], sql: [] };
+const state = { status: {}, calls: [], emitted: [], sql: [] }; // status: { wishlist, most_played }
 stub('src/db/pool.js', {
   query: async (sql) => {
     state.sql.push(sql);
     if (/FROM game_snapshots s\s+JOIN games g USING\(app_id\)\s+WHERE s.snapshot_date = \$1\s+AND \(s.is_new_entry_mp/.test(sql)) {
-      return { rows: [{ app_id: 1, title: 'A', is_new_entry_mp: false, is_new_entry_wl: true, wishlist_rank: 3, genres: [] }] };
+      return { rows: [
+        { app_id: 1, title: 'A', is_new_entry_mp: false, is_new_entry_wl: true, wishlist_rank: 3, genres: [] },
+        ...(state.mpRow ? [{ app_id: 2, title: 'B', is_new_entry_mp: true, is_new_entry_wl: false, most_played_rank: 12, concurrent_users: 5000, is_first_ever_entry_mp: true, genres: [] }] : []),
+      ] };
+    }
+    // Most Played 기준일 (전날) — new_entry_mp 판정이 진행되도록
+    if (/most_played_rank IS NOT NULL\s+GROUP BY snapshot_date/.test(sql)) {
+      const d = new Date(Date.now() + 9 * 3600 * 1000 - 86400 * 1000).toISOString().slice(0, 10);
+      return { rows: [{ date: d }] };
     }
     if (/COUNT\(DISTINCT app_id\)/.test(sql)) return { rows: [{ count: '0' }] };
     return { rows: [] };
@@ -173,7 +181,7 @@ stub('src/db/pool.js', {
 stub('src/db/queries.js', {
   startPipelineRun: async () => 'run-x',
   finishPipelineRun: async () => {},
-  getRunStatus: async (date, source) => { state.calls.push(['getRunStatus', date, source]); return state.wishlistStatus; },
+  getRunStatus: async (date, source) => { state.calls.push(['getRunStatus', date, source]); return state.status[source] ?? null; },
 });
 stub('src/signals/filters.js', { shouldSuppress: async () => null });
 stub('src/signals/emit.js', { emitSignal: async (appId, d, type) => { state.emitted.push(type); return true; } });
@@ -185,8 +193,9 @@ stub('src/notifications/discord.js', { sendSignalAlert: async () => {}, sendPipe
 stub('src/collectors/youtubeSentiment.js', { analyzeGameSentiment: async () => {} });
 
 const { runSignalEngine } = require('../../src/signals/engine');
-async function runEngineWith(status) {
-  state.wishlistStatus = status; state.calls = []; state.emitted = []; state.sql = [];
+async function runEngineWith(status, { mostPlayed = null, mpRow = false } = {}) {
+  state.status = { wishlist: status, most_played: mostPlayed }; state.mpRow = mpRow;
+  state.calls = []; state.emitted = []; state.sql = [];
   const origLog = console.log; const origWarn = console.warn;
   console.log = () => {}; console.warn = () => {};
   try { await runSignalEngine(); } finally { console.log = origLog; console.warn = origWarn; }
@@ -210,4 +219,28 @@ test('engine: 당일 wishlist success/기록 없음 → S3와 new_entry_wl 정�
     assert.ok(steps.includes('S3'), `status=${status}: S3 실행`);
     assert.ok(state.emitted.includes('new_entry_wl'), `status=${status}: new_entry_wl 발생`);
   }
+});
+
+// ── Most Played 단계 failed → Most Played 기반 신호(new_entry_mp, S2) 건너뜀 ───────────
+test('engine: 당일 most_played failed → new_entry_mp·S2 건너뜀, S3·S4·S5와 new_entry_wl은 실행', async () => {
+  await runEngineWith('success', { mostPlayed: 'failed', mpRow: true });
+  const sources = state.calls.filter((c) => c[0] === 'getRunStatus').map((c) => c[2]);
+  assert.deepEqual(sources.sort(), ['most_played', 'wishlist']);
+  const steps = state.calls.map((c) => c[0]).filter((x) => /^S\d/.test(x));
+  assert.deepEqual(steps, ['S3', 'S4', 'S5'], 'S2 건너뜀');
+  assert.ok(!state.emitted.includes('new_entry_mp'), 'new_entry_mp 미발생');
+  assert.ok(state.emitted.includes('new_entry_wl'), 'new_entry_wl은 발생');
+});
+test('engine: 당일 most_played success/partial/기록 없음 → new_entry_mp·S2 정상 실행', async () => {
+  for (const mostPlayed of ['success', 'partial', null]) {
+    await runEngineWith('success', { mostPlayed, mpRow: true });
+    const steps = state.calls.map((c) => c[0]);
+    assert.ok(steps.includes('S2'), `most_played=${mostPlayed}: S2 실행`);
+    assert.ok(state.emitted.includes('new_entry_mp'), `most_played=${mostPlayed}: new_entry_mp 발생`);
+  }
+});
+test('engine: most_played·wishlist 둘 다 failed → S1 신호 없음, S2·S3 건너뜀', async () => {
+  await runEngineWith('failed', { mostPlayed: 'failed', mpRow: true });
+  assert.deepEqual(state.calls.map((c) => c[0]).filter((x) => /^S\d/.test(x)), ['S4', 'S5']);
+  assert.deepEqual(state.emitted, []);
 });

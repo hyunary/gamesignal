@@ -50,6 +50,26 @@ async function upsertSnapshot(appId, rank, ccu, peak, date, baselineDate = null)
       collected_at           = NOW()
   `, [appId, date, rank, ccu, peak, isFirstEver, baselineDate]);
 }
+/**
+ * 같은 날 Most Played 재저장 정리 — 이번 Top 100(keepAppIds)에 없는 그날 행의 Most Played 값을 비움
+ * (12/05: 06:00 불량 수집 후 10:11 재수집 때 06:00에만 있던 32행이 Top 100으로 남아 수동 정리)
+ * 위시리스트 등 다른 컬럼은 건드리지 않음. 반환: 정리한 행 수
+ */
+async function clearStaleMostPlayed(date, keepAppIds, db = pool) {
+  const { rowCount } = await db.query(`
+    UPDATE game_snapshots SET
+      most_played_rank       = NULL,
+      concurrent_users       = NULL,
+      peak_users_today       = NULL,
+      is_new_entry_mp        = FALSE,
+      is_first_ever_entry_mp = FALSE
+    WHERE snapshot_date = $1::date
+      AND NOT (app_id = ANY($2::int[]))
+      AND (most_played_rank IS NOT NULL OR concurrent_users IS NOT NULL OR peak_users_today IS NOT NULL
+           OR is_new_entry_mp IS TRUE OR is_first_ever_entry_mp IS TRUE)
+  `, [date, keepAppIds]);
+  return rowCount;
+}
 // pipeline_runs 시작 기록
 async function startPipelineRun(source) {
   // KST 기준 오늘 날짜 (UTC+9)
@@ -108,4 +128,4 @@ async function getRunStatus(runDate, source, db = pool) {
   `, [runDate, source]);
   return rows[0]?.status ?? null;
 }
-module.exports = { upsertGame, upsertSnapshot, startPipelineRun, finishPipelineRun, failStaleRuns, getRunStatus };
+module.exports = { upsertGame, upsertSnapshot, clearStaleMostPlayed, startPipelineRun, finishPipelineRun, failStaleRuns, getRunStatus };

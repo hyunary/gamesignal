@@ -67,7 +67,8 @@ function recentPresentLog(type, title, c) {
  *  - game_snapshots의 is_new_entry_mp / is_new_entry_wl 은 바꾸지 않음 (신호 단계에서만 거름)
  * 반환: { candidates, mpCount, gate, lookback, signals: [{ row, type, priority, payload }], skips: [{ row, type, reason, detail }] }
  */
-async function planNewEntries(today, { skipWishlist = false, db = pool, log = console.log } = {}) {
+// skipMostPlayed: 당일 most_played 단계가 failed면 new_entry_mp 판정 안 함 (그날 Most Played 값을 믿을 수 없음)
+async function planNewEntries(today, { skipWishlist = false, skipMostPlayed = false, db = pool, log = console.log } = {}) {
   // 오늘 신규 진입 플래그가 선 게임 조회
   const wlCondition = skipWishlist ? '' : ' OR s.is_new_entry_wl = TRUE';
   const { rows } = await db.query(`
@@ -84,10 +85,16 @@ async function planNewEntries(today, { skipWishlist = false, db = pool, log = co
   `, [today]);
   log(`  [S1] 후보: ${rows.length}개`);
 
-  // Most Played 신규 진입 1단계: 기준일 확인 (신호 수 상한은 판정 뒤 2단계)
+  // Most Played 신규 진입 1단계: 당일 수집 상태·기준일 확인 (신호 수 상한은 판정 뒤 2단계)
   const mpCount = rows.filter((r) => r.is_new_entry_mp).length;
-  const baseline = await loadMostPlayedBaseline(today, db);
-  let gate = mpEntryGate(baseline);
+  let baseline = null;
+  let gate;
+  if (skipMostPlayed) {
+    gate = { ok: false, reason: 'MOST_PLAYED_FAILED', message: '당일 most_played 단계 failed — Most Played 값을 믿을 수 없어 판정 안 함', alert: false };
+  } else {
+    baseline = await loadMostPlayedBaseline(today, db);
+    gate = mpEntryGate(baseline);
+  }
   if (!gate.ok) log(`  [S1] new_entry_mp SKIP(${gate.reason}): ${gate.message}`);
   else if (baseline.gapDays >= 2) log(`  [S1] 기준일 간격 ${baseline.gapDays}일 (기준 ${shortDate(baseline.date)}) — 판정 진행`);
 
@@ -177,10 +184,15 @@ async function planNewEntries(today, { skipWishlist = false, db = pool, log = co
   return { candidates: rows, mpCount, gate, baselineGapDays: baseline?.gapDays ?? null, lookback, signals, skips };
 }
 
-// skipWishlist: 당일 wishlist 단계가 failed면 new_entry_wl은 감지하지 않음 (Most Played만)
-async function detectNewEntry(today, { skipWishlist = false } = {}) {
-  console.log(`  [S1] 신규 진입 감지 중...${skipWishlist ? ' (wishlist failed → new_entry_wl 건너뜀)' : ''}`);
-  const plan = await planNewEntries(today, { skipWishlist });
+// skipWishlist: 당일 wishlist 단계가 failed면 new_entry_wl은 감지하지 않음
+// skipMostPlayed: 당일 most_played 단계가 failed면 new_entry_mp는 감지하지 않음
+async function detectNewEntry(today, { skipWishlist = false, skipMostPlayed = false } = {}) {
+  const notes = [
+    skipMostPlayed ? 'most_played failed → new_entry_mp 건너뜀' : null,
+    skipWishlist ? 'wishlist failed → new_entry_wl 건너뜀' : null,
+  ].filter(Boolean);
+  console.log(`  [S1] 신규 진입 감지 중...${notes.length ? ` (${notes.join(', ')})` : ''}`);
+  const plan = await planNewEntries(today, { skipWishlist, skipMostPlayed });
   if (plan.gate.alert) {
     await sendPipelineAlert('S1 new_entry_mp', plan.gate.message).catch((e) =>
       console.error(`  ⚠️ 파이프라인 알림 실패: ${e.message}`));
