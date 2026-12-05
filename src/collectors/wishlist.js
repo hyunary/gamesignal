@@ -1,4 +1,5 @@
 const axios = require('axios');
+const { EXIT_SOURCE_ANOMALY } = require('../utils/sourceAnomaly');
 const pool = require('../db/pool');
 const { upsertGame } = require('../db/queries');
 const { withPipelineRun } = require('../utils/pipelineRun');
@@ -268,16 +269,24 @@ async function collectWishlist() {
 
 module.exports = {
   validateSteamSpyResponse, rankWishlist, checkContinuity,
-  runWishlistCollection, collectWishlist,
+  runWishlistCollection, collectWishlist, exitCodeFor,
 };
+
+/**
+ * 종료 코드 — 검증(응답 이상·LIST_CHANGED)으로 저장을 건너뛴 '소스 이상'은 EXIT_SOURCE_ANOMALY(3)
+ * run.js가 이 코드를 받으면 파이프라인을 실패로 보지 않고 Discord 경고만 보냄. 코드 예외는 catch에서 1
+ */
+function exitCodeFor(result) {
+  return result?.status === 'failed' ? EXIT_SOURCE_ANOMALY : 0;
+}
 
 if (require.main === module) {
   collectWishlist()
     .then(async (r) => {
       await pool.end().catch(() => {});
       if (r?.status === 'failed') {
-        console.error('\n❌ Wishlist 단계 failed');
-        process.exit(1);
+        console.error(`\n⚠️ Wishlist 단계 failed — 소스 이상(${r.reason})으로 저장 건너뜀 (exit ${EXIT_SOURCE_ANOMALY})`);
+        process.exit(exitCodeFor(r));
       }
       console.log(`\n🎉 완료! Wishlist ${r.games.length}개 수집, ${r.saved}개 저장됨`);
       process.exit(0);

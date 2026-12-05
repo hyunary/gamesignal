@@ -255,7 +255,11 @@ async function sendPipelineAlert(source, errorMessage) {
   };
   await sendDiscordMessage(process.env.DISCORD_WEBHOOK_ALERT, { embeds: [embed] });
 }
+// 파이프라인 경고 (실패는 아님 — 노란색) — embed는 호출 측에서 구성 (예: sourceAnomaly.buildSourceWarningEmbed)
+async function sendPipelineWarning(embed) {
+  await sendDiscordMessage(process.env.DISCORD_WEBHOOK_ALERT, { embeds: [{ ...embed, timestamp: new Date().toISOString() }] });
+}
 module.exports = {
-  sendSignalAlert, sendPipelineSuccess, sendPipelineAlert,
+  sendSignalAlert, sendPipelineSuccess, sendPipelineAlert, sendPipelineWarning,
   buildDescription, buildSignalEmbed, buildFields, fetchStock, formatDateOnly, normalizeStock,
 };
