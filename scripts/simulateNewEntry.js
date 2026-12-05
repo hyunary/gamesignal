@@ -76,7 +76,8 @@ const pad = (v, n) => String(v).padStart(n);
 
       // 엔진과 같이: 당일 wishlist 단계가 failed면 new_entry_wl 판정 안 함
       const skipWishlist = (await getRunStatus(date, 'wishlist', client)) === 'failed';
-      const plan = await planNewEntries(date, { skipWishlist, db: client, log: () => {} });
+      const skipMostPlayed = (await getRunStatus(date, 'most_played', client)) === 'failed';
+      const plan = await planNewEntries(date, { skipWishlist, skipMostPlayed, db: client, log: () => {} });
       lookback = plan.lookback;
 
       const c = (type, pred = () => true) => plan.signals.filter((s) => s.type === type && pred(s)).length;

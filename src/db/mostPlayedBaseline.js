@@ -31,4 +31,16 @@ async function loadMostPlayedBaseline(today, db = pool) {
   return { date: row.date, gapDays: daysBetween(row.date, today) };
 }
 
-module.exports = { loadMostPlayedBaseline, MP_BASELINE_MIN_ROWS };
+/**
+ * 기준일 Most Played Top N appid (순위순) — 수집 검증용 (오늘 이 게임들이 대량으로 미수집이면 저장 안 함)
+ */
+async function loadBaselineTopIds(date, n = 50, db = pool) {
+  const { rows } = await db.query(`
+    SELECT app_id FROM game_snapshots
+    WHERE snapshot_date = $1::date AND most_played_rank IS NOT NULL AND most_played_rank <= $2
+    ORDER BY most_played_rank
+  `, [date, n]);
+  return rows.map((r) => Number(r.app_id));
+}
+
+module.exports = { loadMostPlayedBaseline, loadBaselineTopIds, MP_BASELINE_MIN_ROWS };

@@ -25,8 +25,16 @@ async function runSignalEngine(date) {
       console.warn('⚠️ 당일 wishlist 단계 failed → S3(위시리스트 급등)·new_entry_wl 감지 건너뜀');
     }
 
+    // 당일 most_played 단계가 failed면 Most Played 기반 신호(new_entry_mp, S2 트래픽 부활)는 건너뜀
+    // (12/05: 실시간 동접 대량 빈 응답으로 Top 100의 32개가 바뀌어 가짜 신규 진입 15건 발송 → 이제 수집기가 저장 안 하고 failed)
+    const mostPlayedStatus = await getRunStatus(today, 'most_played');
+    const skipMostPlayed = mostPlayedStatus === 'failed';
+    if (skipMostPlayed) {
+      console.warn('⚠️ 당일 most_played 단계 failed → new_entry_mp·S2(트래픽 부활) 감지 건너뜀');
+    }
+
     // S1 → S2 → S3 → S4 순서 실행 (S5는 반드시 마지막)
-    totalSignals += await detectNewEntry(today, { skipWishlist });
+    totalSignals += await detectNewEntry(today, { skipWishlist, skipMostPlayed });
 
     // Wishlist 신규 진입 게임 YouTube 감성 분석
     const { rows: wlNewEntries } = await pool.query(`
@@ -50,7 +58,11 @@ async function runSignalEngine(date) {
       }
     }
 
-    totalSignals += await detectTrafficRevival(today);
+    if (skipMostPlayed) {
+      console.log('  [S2] 건너뜀 (당일 most_played failed)');
+    } else {
+      totalSignals += await detectTrafficRevival(today);
+    }
     if (skipWishlist) {
       console.log('  [S3] 건너뜀 (당일 wishlist failed)');
     } else {
