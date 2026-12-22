@@ -16,17 +16,21 @@ const fmt = (ms) => (ms >= MIN ? `${Math.round(ms / MIN)}분` : `${Math.round(ms
  *   (예전 execSync는 이벤트 루프를 막아 전역 80분 타이머가 단계 중에 발동하지 못했고,
  *    리뷰 단계가 75분을 쓴 뒤 신호 엔진 시작 직후에 타이머가 터져 엔진이 중단됐다)
  * - source: pipeline_runs.source — kill된 단계의 'running' 행을 failed로 마감할 때 사용
- * 합계(15+8+17+17) + 엔진 15 = 72분 < workflow timeout-minutes(90)
+ * 합계(15+8+17+17+4) + 점검일 알림 2 + 엔진 15 = 78분 < workflow timeout-minutes(90)
  */
 const STEPS = [
-  { label: '1/5 Most Played', script: 'src/collectors/mostPlayed.js', source: 'most_played', timeoutMs: envMs('STEP_TIMEOUT_MOST_PLAYED_MS', 15 * MIN) },
+  { label: '1/6 Most Played', script: 'src/collectors/mostPlayed.js', source: 'most_played', timeoutMs: envMs('STEP_TIMEOUT_MOST_PLAYED_MS', 15 * MIN) },
   // sourceAnomalyExit: 수집기가 EXIT_SOURCE_ANOMALY(3)로 끝나면 '소스 이상으로 건너뜀' — 파이프라인 실패로 보지 않고 경고만
-  { label: '2/5 Wishlist',    script: 'src/collectors/wishlist.js',   source: 'wishlist',    timeoutMs: envMs('STEP_TIMEOUT_WISHLIST_MS', 8 * MIN), sourceAnomalyExit: true },
+  { label: '2/6 Wishlist',    script: 'src/collectors/wishlist.js',   source: 'wishlist',    timeoutMs: envMs('STEP_TIMEOUT_WISHLIST_MS', 8 * MIN), sourceAnomalyExit: true },
   // 리뷰 수집기 내부 상한(REVIEWS_BUDGET_MS 15분) + 마감 여유 2분
-  { label: '3/5 리뷰',        script: 'src/collectors/reviews.js',    source: 'reviews',     timeoutMs: envMs('STEP_TIMEOUT_REVIEWS_MS', 17 * MIN) },
-  { label: '4/5 appdetails',  script: 'src/collectors/steamApi.js',   source: 'appdetails',  timeoutMs: envMs('STEP_TIMEOUT_APPDETAILS_MS', 17 * MIN) },
+  { label: '3/6 리뷰',        script: 'src/collectors/reviews.js',    source: 'reviews',     timeoutMs: envMs('STEP_TIMEOUT_REVIEWS_MS', 17 * MIN) },
+  { label: '4/6 appdetails',  script: 'src/collectors/steamApi.js',   source: 'appdetails',  timeoutMs: envMs('STEP_TIMEOUT_APPDETAILS_MS', 17 * MIN) },
+  // nonFatal: 실패·timeout이어도 파이프라인은 실패로 보지 않고 요약 + 경고만 (신호 엔진과 무관한 부가 수집)
+  // 수집기 내부 상한(FORECAST_TRACKING_BUDGET_MS 3분) + 마감 여유 1분
+  { label: '5/6 예측 추적',   script: 'src/collectors/forecastTracking.js', source: 'forecast_tracking', timeoutMs: envMs('STEP_TIMEOUT_FORECAST_TRACKING_MS', 4 * MIN), nonFatal: true },
 ];
 const ENGINE_TIMEOUT_MS = envMs('STEP_TIMEOUT_SIGNAL_ENGINE_MS', 15 * MIN);
+const DUE_ALERT_TIMEOUT_MS = 2 * MIN;
 const ENGINE_KEY = 'signal_engine';
 const STEP_KEYS = [...STEPS.map((s) => s.source), ENGINE_KEY];
 
@@ -34,6 +38,7 @@ const STEP_KEYS = [...STEPS.map((s) => s.source), ENGINE_KEY];
  * 실행 단계 선택 (workflow_dispatch 입력 steps → PIPELINE_STEPS)
  *  - 비어 있음 / 'all'  → 전체 수집 + 신호 엔진 (schedule 실행은 항상 all)
  *  - 'reviews'          → 리뷰만 실행, 신호 엔진은 건너뜀
+ *  - 'forecast_tracking' → 예측 추적 + 점검일 알림만 실행
  *  - 'reviews,signal_engine' → 신호 엔진은 목록에 명시했을 때만 실행
  * 구분자: 쉼표 또는 공백. 대소문자 무시. 모르는 이름이 있으면 throw (아무것도 실행하지 않음)
  * 이유: 낮 시간 수동 실행 시 실시간 동접 순위가 아침과 달라 가짜 신규 진입 신호가 생김
@@ -59,10 +64,20 @@ function kstToday() {
   return new Date(Date.now() + 9 * 60 * 60 * 1000).toISOString().split('T')[0];
 }
 
+// nonFatal 단계 실패 경고 (파이프라인은 성공 처리)
+function buildNonFatalEmbed(label, message, today) {
+  return {
+    title: `⚠️ ${label} 실패 — 나머지 단계는 정상 진행`,
+    description: `**기준일:** ${today}\n**내용:** ${message}`,
+    color: 0xf0a020,
+    footer: { text: 'GameSignal • 경고 (파이프라인은 성공 처리)' },
+  };
+}
+
 /**
  * 수집 단계 1개 실행 (자식 프로세스, 단계별 timeout)
  * 실패/timeout이어도 throw하지 않고 결과만 반환 → 다음 단계와 신호 엔진은 항상 실행
- * deps: { alert(label, msg), failStaleRuns(date, sources, msg), today } — 테스트 주입용
+ * deps: { alert(label, msg), warn(embed), failStaleRuns(date, sources, msg), today } — 테스트 주입용
  */
 async function runStep(step, deps) {
   const started = Date.now();
@@ -106,9 +121,14 @@ async function runStep(step, deps) {
     } catch (e) {
       console.error(`[${step.label}] pipeline_runs 마감 실패: ${e.message}`);
     }
-    await deps.alert(step.label, message).catch(() => {});
+    if (step.nonFatal) {
+      await deps.warn(buildNonFatalEmbed(step.label, message, deps.today))
+        .catch((e) => console.error(`[${step.label}] 경고 전송 실패: ${e.message}`));
+    } else {
+      await deps.alert(step.label, message).catch(() => {});
+    }
   }
-  return { label: step.label, source: step.source, outcome, durationSec, message };
+  return { label: step.label, source: step.source, outcome, durationSec, message, nonFatal: Boolean(step.nonFatal) };
 }
 
 // Promise에 상한 적용 (신호 엔진은 같은 프로세스에서 비동기로 돌아 타이머가 정상 동작)
@@ -175,6 +195,7 @@ async function runPipeline() {
   // 의존 모듈은 여기서 로드 (테스트에서 runStep만 import할 때 DB 연결 불필요)
   const { runSignalEngine } = require('../src/signals/engine');
   const { sendPipelineAlert, sendPipelineWarning } = require('../src/notifications/discord');
+  const { notifyDueSchedules } = require('../src/notifications/forecastDue');
   const { failStaleRuns, loadRecentRuns } = require('../src/db/queries');
 
   const selection = parseSteps(process.env.PIPELINE_STEPS);
@@ -186,10 +207,10 @@ async function runPipeline() {
   console.log(`🧩 실행 단계: ${selection.label}${selection.runEngine ? '' : ' (신호 엔진 건너뜀)'}`);
   console.log('═'.repeat(50));
 
-  const deps = { today, failStaleRuns, alert: sendPipelineAlert };
+  const deps = { today, failStaleRuns, alert: sendPipelineAlert, warn: sendPipelineWarning };
   const results = [];
 
-  // 1~4단계: 수집 — 실패해도 다음 단계로 (선택되지 않은 단계는 skipped)
+  // 1~5단계: 수집 — 실패해도 다음 단계로 (선택되지 않은 단계는 skipped)
   for (const step of STEPS) {
     if (selection.steps.includes(step)) {
       results.push(await runStep(step, deps));
@@ -200,16 +221,26 @@ async function runPipeline() {
   // 소스 이상으로 건너뛴 단계 → 실패 알림 대신 경고 1건
   await warnSourceSkips(results, { today, loadRecentRuns, warn: sendPipelineWarning });
 
-  // 5단계: 신호 엔진 — all이면 수집 결과와 무관하게 반드시 실행, 단계 선택 시엔 명시한 경우만
-  const engine = { label: '5/5 신호 엔진', source: ENGINE_KEY, outcome: 'ok', durationSec: 0, message: null };
+  // 예측 점검일 알림 — 예측 추적 단계를 실행할 때만, 추적 성공 여부와 무관. 실패해도 로그만 남김
+  if (selection.steps.some((s) => s.source === 'forecast_tracking')) {
+    try {
+      const sent = await withTimeout(notifyDueSchedules(today), DUE_ALERT_TIMEOUT_MS, '점검일 알림');
+      console.log(`📌 예측 점검일 알림: ${{ none: '대상 없음', already_sent: '오늘 이미 전송함', sent: '전송 완료' }[sent]}`);
+    } catch (e) {
+      console.error(`⚠️ 예측 점검일 알림 실패: ${e.message}`);
+    }
+  }
+
+  // 6단계: 신호 엔진 — all이면 수집 결과와 무관하게 반드시 실행, 단계 선택 시엔 명시한 경우만
+  const engine = { label: '6/6 신호 엔진', source: ENGINE_KEY, outcome: 'ok', durationSec: 0, message: null };
   if (!selection.runEngine) {
-    console.log(`\n[5/5] 신호 엔진 건너뜀 (steps=${selection.label})`);
+    console.log(`\n[6/6] 신호 엔진 건너뜀 (steps=${selection.label})`);
     engine.outcome = 'skipped';
     engine.message = `steps=${selection.label}`;
     results.push(engine);
     return finish(today, results, startTime);
   }
-  console.log(`\n[5/5] 신호 엔진 실행... (상한 ${fmt(ENGINE_TIMEOUT_MS)})`);
+  console.log(`\n[6/6] 신호 엔진 실행... (상한 ${fmt(ENGINE_TIMEOUT_MS)})`);
   const engineStart = Date.now();
   try {
     const n = await withTimeout(runSignalEngine(), ENGINE_TIMEOUT_MS, '신호 엔진');
@@ -233,9 +264,13 @@ function finish(today, results, startTime) {
 
   // 한 단계라도 실패/timeout이면 exit 1 → workflow 실패 알림.
   // (partial은 수집기가 exit 0, skipped는 정상, source_skipped는 경고만 — 성공으로 끝나 늦은 cron 재실행도 막음)
-  const anyFailed = results.some((r) => r.outcome === 'failed' || r.outcome === 'timeout');
+  // nonFatal 단계(예측 추적)의 실패는 종료 코드에 반영하지 않음
+  const isFailed = (r) => r.outcome === 'failed' || r.outcome === 'timeout';
+  const anyFailed = results.some((r) => isFailed(r) && !r.nonFatal);
+  const tolerated = results.filter((r) => isFailed(r) && r.nonFatal).map((r) => r.label);
   const sourceSkipped = results.filter((r) => r.outcome === 'source_skipped').map((r) => r.label);
-  const note = sourceSkipped.length ? ` · 소스 이상으로 건너뜀: ${sourceSkipped.join(', ')}` : '';
+  const note = (sourceSkipped.length ? ` · 소스 이상으로 건너뜀: ${sourceSkipped.join(', ')}` : '')
+    + (tolerated.length ? ` · 실패했지만 경고만: ${tolerated.join(', ')}` : '');
   console.log(anyFailed ? `\n⚠️ 파이프라인 종료 — 실패 단계 있음 (${totalSec}초)${note}` : `\n✅ 전체 파이프라인 완료 (${totalSec}초)${note}`);
   return anyFailed ? 1 : 0;
 }

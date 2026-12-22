@@ -36,7 +36,7 @@ const FAQS = [
   },
   {
     q: '판매량 예측은 어떤 방식으로 계산하나요?',
-    a: 'Game Sales Predictor v1.5 모델을 기반으로 장르, 개발사 이력, Steam 위시리스트 트래픽, 유사 게임 벤치마크를 종합하여 Bear/Base/Bull 3개 시나리오를 생성합니다.',
+    a: 'Game Sales Predictor v2.0 모델을 기반으로 장르, 개발사 이력, Steam 위시리스트 트래픽, 유사 게임 벤치마크를 종합하여 Bear/Base/Bull 3개 시나리오를 생성합니다.',
   },
   {
     q: 'P0/P1/P2 시그널 티어는 무엇을 의미하나요?',
@@ -52,7 +52,7 @@ const FLOW_STEPS = [
   { num: '01', label: 'TRAFFIC',    name: '트래픽',    detail: 'GitHub Actions · 매일 KST 06:00 자동 수집' },
   { num: '02', label: 'NEWS',       name: '뉴스',      detail: 'Inven scraper + Claude AI analysis' },
   { num: '03', label: 'CANDIDATES', name: '분석 후보', detail: '뉴스 → 예측 제안 자동 생성' },
-  { num: '04', label: 'SCENARIOS',  name: '시나리오',  detail: 'Game Sales Predictor v1.5' },
+  { num: '04', label: 'SCENARIOS',  name: '시나리오',  detail: 'Game Sales Predictor v2.0' },
 ];
 
 export default async function AboutPage() {
@@ -360,7 +360,7 @@ export default async function AboutPage() {
               {([
                 { k: 'VERSION',          v: 'NoiseCatcher MVP v1.0',     vc: 'var(--ink)'     },
                 { k: 'FRAMEWORK',        v: 'Next.js 14 + Tailwind CSS', vc: 'var(--ink)'     },
-                { k: 'FORECAST_MODEL',   v: 'Game Sales Predictor v1.5', vc: 'var(--ink)'     },
+                { k: 'FORECAST_MODEL',   v: 'Game Sales Predictor v2.0', vc: 'var(--ink)'     },
                 { k: 'LAST_CLIP_DATE',   v: stats.last_clip_date ?? '—', vc: 'var(--ink)'     },
                 { k: 'Steam 파이프라인', v: pipelineStatusText,          vc: pipelineStatusColor },
               ] as { k: string; v: string; vc: string }[]).map((row, i, arr) => (

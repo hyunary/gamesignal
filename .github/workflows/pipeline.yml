@@ -15,7 +15,7 @@ on:
       steps:
         # 예: reviews → 리뷰만 실행, 신호 엔진 건너뜀 (낮 시간 실행 시 가짜 신규 진입 신호 방지)
         #     reviews,signal_engine → 신호 엔진은 명시했을 때만 실행
-        description: '실행 단계 (all 또는 쉼표 구분: most_played, wishlist, reviews, appdetails, signal_engine)'
+        description: '실행 단계 (all 또는 쉼표 구분: most_played, wishlist, reviews, appdetails, forecast_tracking, signal_engine)'
         required: false
         default: 'all'
         type: string
@@ -61,7 +61,7 @@ jobs:
     if: ${{ !cancelled() && needs.check-already-ran.outputs.skip != 'true' }}
     # ubuntu-latest 이미지 전환에 따른 예기치 않은 변경 방지 — 버전 고정
     runs-on: ubuntu-24.04
-    # 단계별 상한 합계 72분(pipeline/run.js) + 설치 여유. 이 값에 걸리면 cancelled 처리됨
+    # 단계별 상한 합계 78분(pipeline/run.js) + 설치 여유. 이 값에 걸리면 cancelled 처리됨
     timeout-minutes: 90
     steps:
       - name: 코드 체크아웃
@@ -101,6 +101,7 @@ jobs:
           STEP_TIMEOUT_WISHLIST_MS:      '480000'
           STEP_TIMEOUT_REVIEWS_MS:       '1020000'
           STEP_TIMEOUT_APPDETAILS_MS:    '1020000'
+          STEP_TIMEOUT_FORECAST_TRACKING_MS: '240000'
           STEP_TIMEOUT_SIGNAL_ENGINE_MS: '900000'
           REVIEWS_BUDGET_MS:             '900000'
           REVIEWS_INTERVAL_MS:           '1600'
