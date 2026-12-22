@@ -233,7 +233,7 @@ test('runStep: 상한 초과 시 강제 종료 → timeout + running 행 마감 
   const t0 = Date.now();
   let r;
   try {
-    r = await runStep({ label: '3/5 리뷰', script: tmpScript('setTimeout(() => {}, 60000);'), source: 'reviews', timeoutMs: 500 }, d.deps);
+    r = await runStep({ label: '3/6 리뷰', script: tmpScript('setTimeout(() => {}, 60000);'), source: 'reviews', timeoutMs: 500 }, d.deps);
   } finally { console.error = origErr; console.log = origLog; }
   assert.equal(r.outcome, 'timeout');
   assert.ok(Date.now() - t0 < 10000);
@@ -278,8 +278,8 @@ test('run.js: 실제 기본 상한값(STEP_TIMEOUT_* 미설정)으로 1단계 �
   `;
   const r = spawnSync(process.execPath, ['-e', driver], { env, encoding: 'utf8', timeout: 30000 });
   assert.equal(r.status, 0, `driver 비정상 종료: ${r.stderr}`);
-  assert.match(r.stdout, /\[1\/5 Most Played\] 실행 중\.\.\. \(상한 15분\)/);
-  assert.match(r.stdout, /\[1\/5 Most Played\] 완료 ✅/);
+  assert.match(r.stdout, /\[1\/6 Most Played\] 실행 중\.\.\. \(상한 15분\)/);
+  assert.match(r.stdout, /\[1\/6 Most Played\] 완료 ✅/);
   assert.match(r.stdout, /OUTCOME=ok TIMEOUT_MS=900000/);
 });
 
@@ -311,7 +311,7 @@ test('parseSteps: 공백·대소문자 허용, 정의 순서 유지, signal_engi
 });
 test('parseSteps: 모르는 단계명 → throw (아무것도 실행하지 않음)', () => {
   const { parseSteps } = require('../../pipeline/run');
-  assert.throws(() => parseSteps('review'), /알 수 없는 단계: review .*사용 가능: all, most_played, wishlist, reviews, appdetails, signal_engine/);
+  assert.throws(() => parseSteps('review'), /알 수 없는 단계: review .*사용 가능: all, most_played, wishlist, reviews, appdetails, forecast_tracking, signal_engine/);
 });
 test('run.js: PIPELINE_STEPS=reviews → 리뷰만 실행, 나머지·신호 엔진은 skipped (DB 없음)', () => {
   const env = { ...process.env, PIPELINE_STEPS: 'reviews', DATABASE_URL: 'postgres://u:p@127.0.0.1:1/x' };
@@ -319,11 +319,11 @@ test('run.js: PIPELINE_STEPS=reviews → 리뷰만 실행, 나머지·신호 엔
   const r = spawnSync(process.execPath, [path.resolve(__dirname, '../../pipeline/run.js')], { env, encoding: 'utf8', timeout: 60000, cwd: path.resolve(__dirname, '../..') });
   const out = r.stdout + r.stderr;
   assert.match(out, /🧩 실행 단계: reviews \(신호 엔진 건너뜀\)/);
-  assert.match(out, /\[3\/5 리뷰\] 실행 중\.\.\./);
-  assert.doesNotMatch(out, /\[1\/5 Most Played\] 실행 중/);
-  assert.match(out, /\[5\/5\] 신호 엔진 건너뜀/);
-  assert.match(out, /\| 1\/5 Most Played \| ⏭️ skipped/);
-  assert.match(out, /\| 5\/5 신호 엔진 \| ⏭️ skipped/);
+  assert.match(out, /\[3\/6 리뷰\] 실행 중\.\.\./);
+  assert.doesNotMatch(out, /\[1\/6 Most Played\] 실행 중/);
+  assert.match(out, /\[6\/6\] 신호 엔진 건너뜀/);
+  assert.match(out, /\| 1\/6 Most Played \| ⏭️ skipped/);
+  assert.match(out, /\| 6\/6 신호 엔진 \| ⏭️ skipped/);
   assert.equal(r.status, 1, 'DB가 없으니 리뷰 단계는 실패 → exit 1');
 });
 test('run.js: PIPELINE_STEPS 오타 → 아무 단계도 실행하지 않고 exit 1', () => {

@@ -29,7 +29,7 @@ test('isSourceAnomalyRun: 소스 이상 사유 코드로 시작하는 failed만'
     assert.equal(isSourceAnomalyRun(run('2026-12-05', 'failed', m)), true, m);
   }
   assert.equal(isSourceAnomalyRun(run('2026-12-05', 'failed', 'relation "games" does not exist')), false, '코드·DB 오류');
-  assert.equal(isSourceAnomalyRun(run('2026-12-05', 'failed', '2/5 Wishlist: 단계 상한 8분 초과로 강제 종료')), false, 'timeout');
+  assert.equal(isSourceAnomalyRun(run('2026-12-05', 'failed', '2/6 Wishlist: 단계 상한 8분 초과로 강제 종료')), false, 'timeout');
   assert.equal(isSourceAnomalyRun(run('2026-12-05', 'success', null)), false);
   assert.equal(isSourceAnomalyRun(run('2026-12-05', 'partial', LIST_CHANGED_MSG)), false);
 });
@@ -89,7 +89,7 @@ test('runStep: Wishlist 코드 예외(exit 1) → failed + 실패 알림 (지금
 }));
 test('runStep: 다른 단계의 exit 3은 소스 이상으로 보지 않음 → failed', quiet(async () => {
   const d = stepDeps();
-  const r = await runStep({ label: '3/5 리뷰', script: script('process.exit(3)'), source: 'reviews', timeoutMs: 5000 }, d.deps);
+  const r = await runStep({ label: '3/6 리뷰', script: script('process.exit(3)'), source: 'reviews', timeoutMs: 5000 }, d.deps);
   assert.equal(r.outcome, 'failed');
   assert.equal(d.alerts.length, 1);
 }));
@@ -99,20 +99,20 @@ test('finish: 소스 이상만 있으면 exit 0, 요약 표에 ⚠️ skipped(�
   let code;
   try {
     code = finish('2026-12-05', [
-      { label: '1/5 Most Played', outcome: 'ok', durationSec: 90, message: null },
-      { label: '2/5 Wishlist', outcome: 'source_skipped', durationSec: 130, message: 'LIST_CHANGED · 1일째' },
-      { label: '5/5 신호 엔진', outcome: 'ok', durationSec: 20, message: '신호 2개' },
+      { label: '1/6 Most Played', outcome: 'ok', durationSec: 90, message: null },
+      { label: '2/6 Wishlist', outcome: 'source_skipped', durationSec: 130, message: 'LIST_CHANGED · 1일째' },
+      { label: '6/6 신호 엔진', outcome: 'ok', durationSec: 20, message: '신호 2개' },
     ], Date.now());
   } finally { console.log = o; }
   assert.equal(code, 0);
   const out = lines.join('\n');
-  assert.match(out, /\| 2\/5 Wishlist \| ⚠️ skipped\(소스 이상\) \| 130 \| LIST_CHANGED · 1일째 \|/);
-  assert.match(out, /✅ 전체 파이프라인 완료 .* · 소스 이상으로 건너뜀: 2\/5 Wishlist/);
+  assert.match(out, /\| 2\/6 Wishlist \| ⚠️ skipped\(소스 이상\) \| 130 \| LIST_CHANGED · 1일째 \|/);
+  assert.match(out, /✅ 전체 파이프라인 완료 .* · 소스 이상으로 건너뜀: 2\/6 Wishlist/);
 });
 test('finish: 소스 이상 + 다른 단계 실패 → exit 1', quiet(async () => {
   assert.equal(finish('2026-12-05', [
-    { label: '2/5 Wishlist', outcome: 'source_skipped', durationSec: 1 },
-    { label: '3/5 리뷰', outcome: 'failed', durationSec: 1, message: 'exit code 1' },
+    { label: '2/6 Wishlist', outcome: 'source_skipped', durationSec: 1 },
+    { label: '3/6 리뷰', outcome: 'failed', durationSec: 1, message: 'exit code 1' },
   ], Date.now()), 1);
 }));
 
@@ -120,8 +120,8 @@ test('finish: 소스 이상 + 다른 단계 실패 → exit 1', quiet(async () =
 test('warnSourceSkips: 소스 이상 단계마다 경고 1건, 연속 일수·사유를 요약 메모에', quiet(async () => {
   const sent = [];
   const results = [
-    { label: '1/5 Most Played', source: 'most_played', outcome: 'ok' },
-    { label: '2/5 Wishlist', source: 'wishlist', outcome: 'source_skipped', message: '소스 이상으로 저장 건너뜀' },
+    { label: '1/6 Most Played', source: 'most_played', outcome: 'ok' },
+    { label: '2/6 Wishlist', source: 'wishlist', outcome: 'source_skipped', message: '소스 이상으로 저장 건너뜀' },
   ];
   const calls = [];
   await warnSourceSkips(results, {
@@ -141,7 +141,7 @@ test('warnSourceSkips: 소스 이상 없으면 조회·전송 없음', quiet(asy
   assert.equal(called, 0);
 }));
 test('warnSourceSkips: 일수 조회 실패·전송 실패여도 throw 없이 진행 (일수 확인 실패로 표기)', quiet(async () => {
-  const results = [{ label: '2/5 Wishlist', source: 'wishlist', outcome: 'source_skipped' }];
+  const results = [{ label: '2/6 Wishlist', source: 'wishlist', outcome: 'source_skipped' }];
   await warnSourceSkips(results, {
     today: '2026-12-05',
     loadRecentRuns: async () => { throw new Error('DB down'); },
@@ -264,12 +264,12 @@ test('run.js: Wishlist 소스 이상 → 파이프라인 exit 0 + 경고 1건(2�
   assert.equal(r.status, 0, r.stdout.slice(-1500) + r.stderr.slice(-1500));
   assert.deepEqual(r.out.warn, ['⚠️ SteamSpy 이상 — 위시리스트 수집 건너뜀 (2일째)']);
   assert.equal(r.out.alert, undefined);
-  assert.match(r.stdout, /\| 2\/5 Wishlist \| ⚠️ skipped\(소스 이상\) \| \d+ \| NON_JSON · 2일째 \|/);
+  assert.match(r.stdout, /\| 2\/6 Wishlist \| ⚠️ skipped\(소스 이상\) \| \d+ \| NON_JSON · 2일째 \|/);
 });
 test('run.js: Wishlist 코드·DB 예외 → 파이프라인 exit 1 + 실패 알림, 경고 없음', () => {
   const r = runPipelineWith('dberror');
   assert.equal(r.status, 1);
   assert.equal(r.out.warn, undefined);
   assert.equal(r.out.alert.length, 1);
-  assert.match(r.out.alert[0], /^2\/5 Wishlist: exit code 1$/);
+  assert.match(r.out.alert[0], /^2\/6 Wishlist: exit code 1$/);
 });

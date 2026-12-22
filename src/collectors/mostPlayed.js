@@ -326,7 +326,7 @@ async function collectMostPlayed(overrides = {}) {
 }
 
 module.exports = {
-  classifyPlayersResponse, collectOnce, validateCollection, rankTop100, summaryLine,
+  classifyPlayersResponse, fetchCurrentPlayers, collectOnce, validateCollection, rankTop100, summaryLine,
   runMostPlayedCollection, collectMostPlayed, saveMostPlayed,
 };
 
